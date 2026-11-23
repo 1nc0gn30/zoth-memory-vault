@@ -250,6 +250,96 @@ def mine_continuity_items() -> dict:
     }
 
 
+VALID_CONTINUITY_STATUSES = {"open", "resolved", "promoted", "dismissed"}
+
+
+def resolve_continuity_items(
+    conn: sqlite3.Connection,
+    target: str,
+    status: str = "resolved",
+    item_type: str = "all",
+    limit: int = 20,
+) -> dict:
+    """
+    Update status of matching continuity_items ('resolved', 'dismissed', 'promoted', or 'open').
+    `target` may be:
+      1) numeric item id (e.g. "42")
+      2) exact conversation_id (e.g. "agy:..." or "hermes:main:...")
+      3) case-insensitive query matched against title, snippet, project, entities_json, or conversation_id
+    """
+    clean_target = str(target or "").strip()
+    clean_status = str(status or "resolved").strip().lower()
+    clean_type = str(item_type or "all").strip().lower()
+
+    if not clean_target:
+        return {"error": "target (item id, conversation_id, or query) is required", "updated": 0, "items": []}
+    if clean_status not in VALID_CONTINUITY_STATUSES:
+        return {
+            "error": f"invalid status '{clean_status}'; must be one of {sorted(VALID_CONTINUITY_STATUSES)}",
+            "updated": 0,
+            "items": [],
+        }
+
+    type_sql = " AND item_type = ?" if clean_type in ("unfinished", "innovation") else ""
+    type_params = [clean_type] if clean_type in ("unfinished", "innovation") else []
+
+    matched_rows = []
+    if clean_target.isdigit():
+        matched_rows = conn.execute(
+            f"SELECT * FROM continuity_items WHERE id = ?{type_sql}",
+            [int(clean_target)] + type_params,
+        ).fetchall()
+
+    if not matched_rows:
+        matched_rows = conn.execute(
+            f"SELECT * FROM continuity_items WHERE conversation_id = ?{type_sql} ORDER BY id ASC",
+            [clean_target] + type_params,
+        ).fetchall()
+
+    if not matched_rows:
+        like_q = f"%{clean_target.lower()}%"
+        matched_rows = conn.execute(
+            f"""
+            SELECT * FROM continuity_items
+            WHERE status != ?{type_sql}
+              AND (
+                LOWER(title) LIKE ?
+                OR LOWER(snippet) LIKE ?
+                OR LOWER(project) LIKE ?
+                OR LOWER(entities_json) LIKE ?
+                OR LOWER(conversation_id) LIKE ?
+              )
+            ORDER BY CASE WHEN status = 'open' THEN 0 ELSE 1 END, timestamp DESC
+            LIMIT ?
+            """,
+            [clean_status] + type_params + [like_q, like_q, like_q, like_q, like_q, max(1, int(limit))],
+        ).fetchall()
+
+    if not matched_rows:
+        return {"status": clean_status, "target": clean_target, "updated": 0, "items": []}
+
+    ids = [int(r["id"]) for r in matched_rows]
+    placeholders = ",".join("?" for _ in ids)
+    conn.execute(
+        f"UPDATE continuity_items SET status = ? WHERE id IN ({placeholders})",
+        [clean_status] + ids,
+    )
+    conn.commit()
+    updated_items = [
+        dict(r)
+        for r in conn.execute(
+            f"SELECT * FROM continuity_items WHERE id IN ({placeholders}) ORDER BY id ASC",
+            ids,
+        ).fetchall()
+    ]
+    return {
+        "status": clean_status,
+        "target": clean_target,
+        "updated": len(updated_items),
+        "items": updated_items,
+    }
+
+
 def recall_context(
     conn,
     query: str,

@@ -16,7 +16,13 @@ from pathlib import Path
 from analytics import compute_model_matrix
 from analyzer import run_analysis
 from categorizer import ensure_taxonomy_columns, get_taxonomy_summary, run_categorization
-from continuity import detect_live_sessions, mine_continuity_items, preflight_prompt, recall_context
+from continuity import (
+    detect_live_sessions,
+    mine_continuity_items,
+    preflight_prompt,
+    recall_context,
+    resolve_continuity_items,
+)
 from db import DB_PATH, get_conn, init_db, redact_secrets
 from digest import compute_digest, seed_recommended_rules
 from ingest import run_full_ingest
@@ -80,7 +86,7 @@ class VaultHandler(BaseHTTPRequestHandler):
         if origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:") or origin in ("http://127.0.0.1", "http://localhost"):
             self.send_header("Access-Control-Allow-Origin", origin)
             self.send_header("Vary", "Origin")
-            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept")
 
     def do_OPTIONS(self):
@@ -840,6 +846,29 @@ class VaultHandler(BaseHTTPRequestHandler):
             self.send_json(res)
             return
 
+        if path == "/api/continuity/resolve":
+            target = str(
+                body.get("id")
+                or body.get("item_id")
+                or body.get("conversation_id")
+                or body.get("query")
+                or body.get("target")
+                or ""
+            ).strip()
+            status = str(body.get("status") or "resolved").strip().lower()
+            item_type = str(body.get("item_type") or body.get("type") or "all").strip().lower()
+            limit = int(body.get("limit") or 20)
+            conn = get_conn(readonly=False)
+            res = resolve_continuity_items(conn, target, status=status, item_type=item_type, limit=limit)
+            conn.close()
+            if res.get("error"):
+                self.send_json(res, 400)
+            elif res["updated"] == 0:
+                self.send_json({"error": "No matching continuity item found", **res}, 404)
+            else:
+                self.send_json(res)
+            return
+
         if path == "/api/memory-sync/rollback":
             bname = str(body.get("backup") or "").strip()
             res = rollback_backup(bname)
@@ -873,7 +902,7 @@ class VaultHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/continuity/items/"):
             iid = path[len("/api/continuity/items/"):].strip("/")
-            status = str(body.get("status") or "resolved")
+            status = str(body.get("status") or "resolved").strip().lower()
             conn = get_conn(readonly=False)
             conn.execute("UPDATE continuity_items SET status=? WHERE id=?", (status, iid))
             conn.commit()
@@ -923,9 +952,8 @@ class VaultHandler(BaseHTTPRequestHandler):
 
         if path.startswith("/api/continuity/items/"):
             iid = path[len("/api/continuity/items/"):].strip("/")
-            status = str(body.get("status") or "resolved")
             conn = get_conn(readonly=False)
-            conn.execute("UPDATE continuity_items SET status=? WHERE id=?", (status, iid))
+            conn.execute("UPDATE continuity_items SET status='dismissed' WHERE id=?", (iid,))
             conn.commit()
             updated = row_to_dict(conn.execute("SELECT * FROM continuity_items WHERE id=?", (iid,)).fetchone())
             conn.close()

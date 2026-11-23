@@ -12,7 +12,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from analyzer import run_analysis
 from categorizer import get_taxonomy_summary, run_categorization
-from continuity import detect_live_sessions, mine_continuity_items, preflight_prompt, recall_context
+from continuity import (
+    detect_live_sessions,
+    mine_continuity_items,
+    preflight_prompt,
+    recall_context,
+    resolve_continuity_items,
+)
 from db import get_conn, init_db
 from digest import compute_digest
 from ingest import run_full_ingest
@@ -141,6 +147,13 @@ def main():
     p_mod = sub.add_parser("models", help="Show Model & Profile Performance Matrix across domains")
     p_mod.add_argument("--json", action="store_true")
 
+    p_res = sub.add_parser("resolve", help="Mark continuity item(s) as resolved, dismissed, promoted, or open")
+    p_res.add_argument("target", help="Continuity item ID, conversation_id, or search query")
+    p_res.add_argument("--status", default="resolved", choices=["resolved", "dismissed", "promoted", "open"])
+    p_res.add_argument("--type", dest="item_type", default="all", choices=["all", "unfinished", "innovation"])
+    p_res.add_argument("--limit", type=int, default=20)
+    p_res.add_argument("--json", action="store_true")
+
     args = ap.parse_args()
     if args.cmd == "serve":
         run_server(port=args.port, host=args.host)
@@ -242,6 +255,24 @@ def main():
             print("=== Top Models (min 2 sessions) ===")
             for m in res["by_model"][:12]:
                 print(f"  {m['model']:34s} | {m['sessions']:3d} sess | f:{m['avg_friction']:5.1f} | clean:{m['clean_ship_pct']:5.1f}% | {m['top_category']}")
+    elif args.cmd == "resolve":
+        conn = get_conn(readonly=False)
+        res = resolve_continuity_items(conn, args.target, status=args.status, item_type=args.item_type, limit=args.limit)
+        conn.close()
+        if args.json:
+            print(json.dumps(res, indent=2))
+            if res.get("error") or res["updated"] == 0:
+                sys.exit(1)
+        else:
+            if res.get("error"):
+                print(f"Error: {res['error']}", file=sys.stderr)
+                sys.exit(1)
+            if res["updated"] == 0:
+                print(f"No matching continuity items found for '{args.target}'.")
+                sys.exit(1)
+            print(f"Marked {res['updated']} continuity item(s) as '{res['status']}':")
+            for it in res["items"]:
+                print(f"  [#{it['id']} | {it['item_type']} | {it['status']}] {it['title'][:80]} ({it['conversation_id']})")
     else:
         ap.print_help()
 

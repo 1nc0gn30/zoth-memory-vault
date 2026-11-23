@@ -92,7 +92,46 @@ def main():
     assert len(mcp_lines) == 2 and len(mcp_lines[1]["result"]["tools"]) == 5
     print("[PASS] mcp_server.py stdio JSON-RPC 2.0: 5 MCP tools verified")
 
-    print("\nALL 15 END-TO-END CHECKS PASSED.")
+    # Test continuity item resolution persistence across mine_continuity_items() / sync-recent
+    from continuity import mine_continuity_items
+
+    open_items = get_json("/api/continuity/overview?status=open")["items"]
+    assert open_items, "Expected at least one open continuity item to test resolution persistence"
+    sample = open_items[0]
+    sample_id = sample["id"]
+    sample_cid = sample["conversation_id"]
+    sample_type = sample["item_type"]
+    try:
+        res_post = post_json("/api/continuity/resolve", {"id": sample_id, "status": "resolved"})
+        assert res_post["updated"] == 1 and res_post["items"][0]["status"] == "resolved"
+
+        # Re-run continuity mining (same step invoked by sync-recent) and verify resolved status persists
+        mine_continuity_items()
+        resolved_after = get_json(f"/api/continuity/overview?type={sample_type}&status=resolved")["items"]
+        open_after = get_json(f"/api/continuity/overview?type={sample_type}&status=open")["items"]
+        assert any(it["conversation_id"] == sample_cid and it["status"] == "resolved" for it in resolved_after), (
+            f"Resolved continuity item {sample_cid} did not persist after mine_continuity_items()"
+        )
+        assert not any(it["conversation_id"] == sample_cid for it in open_after), (
+            f"Resolved continuity item {sample_cid} reappeared as open after mine_continuity_items()"
+        )
+
+        # Verify CLI `zoth-memory-vault resolve` can cleanly restore it back to open
+        cli_reopen = subprocess.check_output(
+            ["zoth-memory-vault", "resolve", sample_cid, "--type", sample_type, "--status", "open", "--json"],
+            text=True,
+        )
+        reopen_data = json.loads(cli_reopen)
+        assert reopen_data["updated"] >= 1 and reopen_data["items"][0]["status"] == "open"
+        print(f"[PASS] continuity resolve persistence + CLI resolve verified on {sample_cid}")
+    finally:
+        # Ensure original open state is restored even if an assertion failed
+        try:
+            post_json("/api/continuity/resolve", {"conversation_id": sample_cid, "type": sample_type, "status": "open"})
+        except Exception:
+            pass
+
+    print("\nALL 16 END-TO-END CHECKS PASSED.")
 
 
 if __name__ == "__main__":
