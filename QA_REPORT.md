@@ -1,6 +1,6 @@
 # Chronicle Vault — Visual & Responsive QA Audit Report
 
-- **Target URL:** `http://127.0.0.1:8160`
+- **Target URL:** `http://127.0.0.1:8161`
 - **Audit Script:** [qa_audit.mjs](file:///home/zoth/NullAITech/zoth-memory-vault/qa_audit.mjs) (Headless Chrome CDP across Desktop `1440×900` and Mobile `390×844`)
 - **Screenshot Artifacts:** `/tmp/chronicle-qa-v2/` (`dark_*.jpg`, `light_*.jpg`, `dark_mobile.jpg`, `light_mobile.jpg`, `light_mobile_conversations.jpg`)
 - **Summary Totals:** **22/22 automated DOM checks passed** (`0` console errors, `0` horizontal page overflows, `0` empty views, `0` missing `alt` attributes). Visual inspection of all screenshots uncovered **7 concrete CSS/UX polish items** detailed below.
