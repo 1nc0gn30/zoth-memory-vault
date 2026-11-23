@@ -1,0 +1,18 @@
+# Chronicle Vault local runtime data & SQLite databases
+data/*.db
+data/*.db-shm
+data/*.db-wal
+data/backups/
+
+# Python bytecode & caches
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.pytest_cache/
+
+# Node / temporary artifacts
+node_modules/
+/tmp
+*.log
+.DS_Store

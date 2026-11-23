@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Chronicle Vault — Hermes &amp; AGY Memory Consolidation &amp; Pattern Ledger</title>
+  <meta name="description" content="Self-contained local memory workstation consolidating Hermes Agent and AGY conversation histories to surface user patterns, AI agent friction, rhetorical hygiene, and sustainable workflow rules." />
+  <meta property="og:title" content="Chronicle Vault — Hermes &amp; AGY Memory &amp; Pattern Ledger" />
+  <meta property="og:description" content="Consolidate Hermes and AGY histories into a respectful, local-first memory vault for workflow clarity and AI agent hygiene." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="http://127.0.0.1:8160/" />
+  <meta property="og:image" content="https://nullai.tech/og-chronicle-vault.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:site" content="@1nc0gn30" />
+  <meta name="twitter:creator" content="@1nc0gn30" />
+  <meta name="twitter:image" content="https://nullai.tech/og-chronicle-vault.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "WebApplication",
+        "name": "Chronicle Vault",
+        "url": "http://127.0.0.1:8160/",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": "Linux, macOS, Windows",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "creator": {
+          "@type": "Person",
+          "name": "Neal Frazier",
+          "alternateName": "Neal Frazier Tech",
+          "url": "https://nullai.tech"
+        }
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Does Chronicle Vault modify my original Hermes or AGY databases?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. Chronicle Vault reads Hermes SQLite databases and AGY transcript logs strictly in read-only mode and consolidates them into its own contained SQLite FTS5 database."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How does Chronicle Vault protect sensitive tokens or API keys?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Chronicle Vault runs 100% locally on loopback (127.0.0.1) with zero external telemetry and includes a toggleable Secret Redaction filter enabled by default."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Is Chronicle Vault free and open-access?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. Every feature, pattern export, and search capability is 100% free and unlocked with optional Buy Us a Coffee support via Stripe or Solana."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <div class="horizon-seam" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="topbar-left">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div>
+          <div class="brand-title">Chronicle Vault <span class="badge-ver">v1.0</span></div>
+          <div class="brand-sub">HERMES + AGY CONTAINED MEMORY LEDGER</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <div class="status-pill" id="header-stats" aria-live="polite">Loading archive…</div>
+      <button class="btn btn-ghost" id="btn-redact" type="button" title="Toggle automatic redaction of API keys and tokens">
+        <span class="dot dot-ok" id="redact-dot"></span>
+        <span id="redact-label">Secrets Redacted</span>
+      </button>
+      <button class="btn btn-ghost" id="btn-theme" type="button" title="Switch between Obsidian Dark and Editorial Ivory Light">
+        <span id="theme-label">Ivory Mode</span>
+      </button>
+      <button class="btn btn-primary" id="btn-sync" type="button">Sync Histories</button>
+      <a class="btn btn-coffee" href="https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" target="_blank" rel="noopener noreferrer">Buy Us a Coffee</a>
+    </div>
+  </header>
+
+  <div class="shell">
+    <nav class="rail" aria-label="Primary navigation">
+      <button class="nav-item active" data-view="overview" type="button">
+        <span class="nav-num">01</span>
+        <span class="nav-label">Overview</span>
+      </button>
+      <button class="nav-item" data-view="continuity" type="button">
+        <span class="nav-num">02</span>
+        <span class="nav-label">Continuity &amp; Recall</span>
+      </button>
+      <button class="nav-item" data-view="patterns" type="button">
+        <span class="nav-num">03</span>
+        <span class="nav-label">Pattern Radar</span>
+      </button>
+      <button class="nav-item" data-view="watchlist" type="button">
+        <span class="nav-num">04</span>
+        <span class="nav-label">Watchlist &amp; Phrases</span>
+      </button>
+      <button class="nav-item" data-view="conversations" type="button">
+        <span class="nav-num">05</span>
+        <span class="nav-label">Conversations</span>
+      </button>
+      <button class="nav-item" data-view="rules" type="button">
+        <span class="nav-num">06</span>
+        <span class="nav-label">Rules &amp; Hygiene</span>
+      </button>
+      <button class="nav-item" data-view="sources" type="button">
+        <span class="nav-num">07</span>
+        <span class="nav-label">Sources &amp; Docs</span>
+      </button>
+      <button class="nav-item" data-view="playbook" type="button">
+        <span class="nav-num">08</span>
+        <span class="nav-label">Playbook &amp; Models</span>
+      </button>
+    </nav>
+
+    <main class="workspace" id="workspace">
+      <!-- VIEW 1: OVERVIEW -->
+      <section class="view active" id="view-overview" aria-labelledby="ov-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">01 / SYNTHESIS · WORKFLOW INTELLIGENCE</div>
+            <h1 id="ov-heading">Consolidated Memory &amp; Pattern Ledger</h1>
+            <p class="lead">Read-only synthesis of your Hermes Agent and AGY conversations — surfacing recurring workflow friction, rhetorical habits to remove, and high-leverage strengths to repeat.</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-ghost" type="button" data-jump="patterns">Review Pattern Radar</button>
+            <button class="btn btn-primary" type="button" data-jump="rules">Export Rules Pack</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="ov-kpis"></div>
+
+        <article class="card" style="margin-bottom: 24px;">
+          <div class="card-head">
+            <div>
+              <div class="eyebrow">WEEKLY COACHING BRIEF · SUSTAINABILITY &amp; LEVERAGE</div>
+              <h2>Actionable Workflow Signals</h2>
+            </div>
+            <div class="chip-row">
+              <a class="btn btn-sm btn-ghost" href="/api/digest?format=markdown" download="WORKFLOW_DIGEST.md">Download Digest.md</a>
+            </div>
+          </div>
+          <div class="digest-grid" id="ov-digest-highlights"></div>
+          <div class="weekly-strip" id="ov-weekly-strip"></div>
+        </article>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">AGENT COMPARISON</div>
+                <h2>Hermes vs. AGY Signal</h2>
+              </div>
+            </div>
+            <div id="ov-family-compare" class="compare-grid"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">SUSTAINABILITY · 24-HOUR CADENCE</div>
+                <h2>Session Volume &amp; Friction by Hour</h2>
+              </div>
+              <span class="mono-dim" id="ov-night-note">Bars: sessions · Red line: friction · 00–04 shaded</span>
+            </div>
+            <div class="chart-wrap">
+              <canvas id="cadence-canvas" width="640" height="220" aria-label="24-hour session cadence and friction chart"></canvas>
+            </div>
+          </article>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">CONVERSATION TAXONOMY</div>
+                <h2>Sessions by Domain Category</h2>
+              </div>
+              <span class="mono-dim">Click any domain to filter archive</span>
+            </div>
+            <div id="ov-categories" class="project-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">OUTCOME DISTRIBUTION</div>
+                <h2>Execution Quality &amp; Intent</h2>
+              </div>
+            </div>
+            <div id="ov-outcomes" class="stack-list"></div>
+          </article>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">HIGHEST IMPACT FINDINGS</div>
+                <h2>Priority Patterns to Address</h2>
+              </div>
+              <button class="btn btn-sm btn-ghost" type="button" data-jump="patterns">Open All</button>
+            </div>
+            <div id="ov-top-patterns" class="stack-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">FOCUS DISTRIBUTION</div>
+                <h2>Top Repositories &amp; Projects</h2>
+              </div>
+            </div>
+            <div id="ov-projects" class="project-list"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 1B: CONTINUITY & LIVE RECALL -->
+      <section class="view" id="view-continuity" aria-labelledby="cont-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">02 / LIVE MEMORY COMPASS · AUTO-CONNECT PAST CONVERSATIONS</div>
+            <h1 id="cont-heading">Continuity, Breakage Risks &amp; Parked Ideas</h1>
+            <p class="lead">Auto-connect active Hermes and AGY work to related past memories — flagging repetitive asks, unfinished fragile threads that could break, and innovation ideas worth keeping on track.</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-primary" id="btn-detect-live" type="button">Detect Active Hermes &amp; AGY</button>
+          </div>
+        </div>
+
+        <article class="card" style="margin-bottom: 24px;">
+          <div class="card-head">
+            <div>
+              <div class="eyebrow">INSTANT CONTEXT RECALL ENGINE</div>
+              <h2>Connect Any Prompt, Repo, or Idea to Past Memories</h2>
+            </div>
+            <button class="btn btn-sm btn-ghost" id="btn-copy-brief" type="button">Copy Injectable Brief</button>
+          </div>
+          <div class="search-bar">
+            <input type="text" id="recall-input" class="input" placeholder="Paste a draft prompt or topic (e.g. 'zoth-studio bolt proxy', 'hatch light mode', 'esp32 firmware')…" aria-label="Recall context query" />
+            <button class="btn btn-primary" id="btn-run-recall" type="button">Recall Memories</button>
+            <button class="btn btn-ghost" id="btn-run-preflight" type="button">Preflight Prompt</button>
+          </div>
+          <div id="recall-results">
+            <div class="empty-state">Enter a topic above or click "Detect Active Hermes &amp; AGY" to auto-link your current session to past memories, breakage warnings, and parked ideas.</div>
+          </div>
+        </article>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">BREAKAGE RISK &amp; OPEN LOOPS</div>
+                <h2>Unfinished / Fragile Threads (<span id="cont-unf-cnt">0</span>)</h2>
+              </div>
+            </div>
+            <div id="cont-unfinished-list" class="stack-list" style="max-height: 460px; overflow-y: auto;"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">INNOVATION LEDGER</div>
+                <h2>Parked Ideas &amp; Next Phases (<span id="cont-inn-cnt">0</span>)</h2>
+              </div>
+            </div>
+            <div id="cont-innovation-list" class="stack-list" style="max-height: 460px; overflow-y: auto;"></div>
+          </article>
+        </div>
+      </section>
+
+      <!-- VIEW 2: PATTERN RADAR -->
+      <section class="view" id="view-patterns" aria-labelledby="pat-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">03 / PATTERN RADAR · USER &amp; AGENT HABITS</div>
+            <h1 id="pat-heading">Patterns to Remove, Refine, or Repeat</h1>
+            <p class="lead">Every pattern is backed by direct excerpts from your Hermes and AGY threads. Triage findings respectfully and promote the best ones into permanent rules.</p>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <div class="chip-row" id="pat-cat-chips" role="group" aria-label="Filter by category">
+            <button class="chip active" data-cat="all" type="button">All Categories</button>
+            <button class="chip" data-cat="user" type="button">Your Patterns</button>
+            <button class="chip" data-cat="agent" type="button">AI Agent Friction</button>
+            <button class="chip" data-cat="rhetoric" type="button">Rhetorical Hygiene</button>
+            <button class="chip" data-cat="sustainability" type="button">Sustainability</button>
+          </div>
+          <div class="chip-row" id="pat-status-chips" role="group" aria-label="Filter by triage status">
+            <button class="chip active" data-status="all" type="button">All Status</button>
+            <button class="chip" data-status="new" type="button">New</button>
+            <button class="chip" data-status="promoted" type="button">Promoted</button>
+            <button class="chip" data-status="watching" type="button">Watching</button>
+            <button class="chip" data-status="dismissed" type="button">Dismissed</button>
+          </div>
+        </div>
+
+        <div class="split-pane">
+          <div class="pane-list" id="pattern-list"></div>
+          <div class="pane-detail" id="pattern-detail">
+            <div class="empty-state">Select a pattern on the left to inspect cited conversation excerpts and promote rules.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2B: WATCHLIST & RECURRING PHRASES -->
+      <section class="view" id="view-watchlist" aria-labelledby="wl-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">04 / CUSTOM WATCHLIST &amp; BLINDSPOT PHRASE MINER</div>
+            <h1 id="wl-heading">Custom Detectors &amp; Recurring Phrases</h1>
+            <p class="lead">Track specific verbal habits or AI rhetorical tics with live scans across all 203k+ messages, and explore automatically mined n-grams you or your agents repeat.</p>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">TRACK ANY HABIT OR PHRASE</div>
+                <h2>Add Custom Detector</h2>
+              </div>
+            </div>
+            <form id="detector-form" class="form-stack">
+              <div class="form-row">
+                <label class="field">
+                  <span>Detector Name</span>
+                  <input type="text" id="det-name" class="input" required placeholder="e.g. Narration Fluff ('Checking the')" />
+                </label>
+                <label class="field">
+                  <span>Who Says It</span>
+                  <select id="det-scope" class="select">
+                    <option value="assistant">AI Agent</option>
+                    <option value="user">You (User)</option>
+                    <option value="both">Both</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-row">
+                <label class="field">
+                  <span>Phrase or Regex Pattern</span>
+                  <input type="text" id="det-query" class="input" required placeholder="e.g. checking the|reading the" />
+                </label>
+                <label class="field">
+                  <span>Match Type</span>
+                  <select id="det-type" class="select">
+                    <option value="phrase">Exact Phrase</option>
+                    <option value="regex">Regex</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Intent</span>
+                  <select id="det-polarity" class="select">
+                    <option value="remove">Remove / Stop</option>
+                    <option value="watch">Watch</option>
+                    <option value="strength">Strength</option>
+                  </select>
+                </label>
+              </div>
+              <label class="field">
+                <span>Constructive Shift / Replacement Hint</span>
+                <input type="text" id="det-hint" class="input" placeholder="e.g. Skip step-by-step narration; report the finding directly." />
+              </label>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Scan &amp; Save Detector</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">ZERO-BLINDSPOT DISCOVERY</div>
+                <h2>Auto-Mined Recurring Phrases</h2>
+              </div>
+              <div class="chip-row" id="phrase-bucket-chips">
+                <button class="chip active" data-bucket="user_phrase" type="button">Your Phrases</button>
+                <button class="chip" data-bucket="agent_opener" type="button">Agent Openers</button>
+                <button class="chip" data-bucket="agent_closer" type="button">Agent Closers</button>
+              </div>
+            </div>
+            <div id="phrase-list" class="stack-list" style="max-height: 360px; overflow-y: auto;"></div>
+          </article>
+        </div>
+
+        <article class="card">
+          <div class="card-head">
+            <div>
+              <div class="eyebrow">LIVE WATCHLIST RESULTS</div>
+              <h2>Active Custom Detectors</h2>
+            </div>
+          </div>
+          <div id="detector-list" class="stack-list"></div>
+        </article>
+      </section>
+
+      <!-- VIEW 3: CONVERSATIONS -->
+      <section class="view" id="view-conversations" aria-labelledby="conv-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">05 / UNIFIED ARCHIVE · FULL-TEXT FTS5 SEARCH</div>
+            <h1 id="conv-heading">Hermes &amp; AGY Conversation Archive</h1>
+            <p class="lead">Search across every ingested session. Pattern flags are highlighted inline so you can inspect exact turning points and record personal reflections.</p>
+          </div>
+        </div>
+
+        <div class="search-bar">
+          <input type="search" id="conv-search" class="input" placeholder="Full-text search across 200k+ Hermes &amp; AGY messages (e.g. 'still broken', 'zoth-studio', 'screenshot')…" aria-label="Search conversations" />
+          <select id="conv-family" class="select" aria-label="Filter by agent family">
+            <option value="all">All Agents (Hermes + AGY)</option>
+            <option value="hermes">Hermes Only</option>
+            <option value="agy">AGY Only</option>
+          </select>
+          <select id="conv-project" class="select" aria-label="Filter by project">
+            <option value="all">All Projects</option>
+          </select>
+          <select id="conv-category" class="select" aria-label="Filter by domain category">
+            <option value="all">All Categories</option>
+          </select>
+          <select id="conv-outcome" class="select" aria-label="Filter by outcome">
+            <option value="all">All Outcomes</option>
+          </select>
+          <select id="conv-sort" class="select" aria-label="Sort conversations">
+            <option value="recent">Most Recent</option>
+            <option value="friction">Highest Friction</option>
+            <option value="corrections">Most Corrections</option>
+            <option value="messages">Longest Threads</option>
+          </select>
+          <button class="btn btn-primary" id="btn-conv-search" type="button">Search</button>
+        </div>
+
+        <div class="split-pane split-pane-wide">
+          <div class="pane-list">
+            <div class="list-meta" id="conv-meta">Loading conversations…</div>
+            <div id="conv-list"></div>
+            <div class="pager" id="conv-pager"></div>
+          </div>
+          <div class="pane-detail" id="conv-detail">
+            <div class="empty-state">Select a conversation to read the full thread, inspect inline friction flags, and add notes.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: RULES & HYGIENE -->
+      <section class="view" id="view-rules" aria-labelledby="rules-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">06 / WORKFLOW RULES &amp; RHETORICAL HYGIENE</div>
+            <h1 id="rules-heading">Standing Directives &amp; Removals</h1>
+            <p class="lead">Turn insights into durable rules for Hermes (<code>MEMORY.md</code>, <code>USER.md</code>, <code>SOUL.md</code>) and AGY global rules so friction never repeats.</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-ghost" id="btn-seed-rules" type="button">Seed Top 5 Rules</button>
+            <button class="btn btn-ghost" id="btn-copy-rules" type="button">Copy Markdown</button>
+            <a class="btn btn-primary" href="/api/export/rules?format=markdown" download="WORKFLOW_RULES.md">Download Rules.md</a>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">NEW RULE OR RHETORICAL REMOVAL</div>
+                <h2>Add Custom Rule</h2>
+              </div>
+            </div>
+            <form id="rule-form" class="form-stack">
+              <div class="form-row">
+                <label class="field">
+                  <span>Rule Title</span>
+                  <input type="text" id="rule-title" class="input" required placeholder="e.g. Zero Sycophancy Openers" />
+                </label>
+                <label class="field">
+                  <span>Target File</span>
+                  <select id="rule-target" class="select">
+                    <option value="MEMORY.md">Hermes MEMORY.md</option>
+                    <option value="USER.md">Hermes USER.md</option>
+                    <option value="HERMES_SOUL">Hermes SOUL.md</option>
+                    <option value="AGY_RULES">AGY Global Rules</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>Scope</span>
+                  <select id="rule-scope" class="select">
+                    <option value="agent">AI Agent</option>
+                    <option value="rhetoric">Rhetoric</option>
+                    <option value="user">User Habit</option>
+                    <option value="both">Shared</option>
+                  </select>
+                </label>
+              </div>
+              <div class="form-row">
+                <label class="field">
+                  <span>Remove / Stop Saying or Doing (optional)</span>
+                  <input type="text" id="rule-remove" class="input" placeholder="e.g. 'Great question!', long probes" />
+                </label>
+                <label class="field">
+                  <span>Shift / Do Instead (optional)</span>
+                  <input type="text" id="rule-replace" class="input" placeholder="e.g. Lead with the fix &amp; check" />
+                </label>
+              </div>
+              <label class="field">
+                <span>Rule Directive (Markdown)</span>
+                <textarea id="rule-directive" class="textarea" rows="3" required placeholder="Write the exact standing rule to export…"></textarea>
+              </label>
+              <div class="form-actions">
+                <button class="btn btn-primary" type="submit">Save Standing Rule</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">LIVE EXPORT PREVIEW</div>
+                <h2>WORKFLOW_RULES.md</h2>
+              </div>
+            </div>
+            <pre class="code-box" id="rules-md-preview">Loading rules…</pre>
+          </article>
+        </div>
+
+        <article class="card" style="margin-top: 24px;">
+          <div class="card-head">
+            <div>
+              <div class="eyebrow">SAFE HERMES MEMORY SYNC · FENCED BLOCK + AUTOMATIC BACKUP</div>
+              <h2>Preview &amp; Apply Rules to Hermes Memory</h2>
+            </div>
+            <div class="chip-row">
+              <select id="sync-target" class="select" aria-label="Agent memory target file">
+                <option value="MEMORY.md">~/.hermes/memories/MEMORY.md</option>
+                <option value="USER.md">~/.hermes/memories/USER.md</option>
+                <option value="HERMES_SOUL">~/.hermes/SOUL.md</option>
+                <option value="AGY_RULES">~/.gemini/config/GEMINI.md (AGY)</option>
+              </select>
+              <button class="btn btn-ghost" id="btn-preview-diff" type="button">Preview Diff</button>
+              <button class="btn btn-primary" id="btn-apply-memory" type="button">Apply with Backup</button>
+            </div>
+          </div>
+          <pre class="code-box" id="memory-diff-preview">Click "Preview Diff" to inspect the exact fenced rule block before touching any Hermes memory file.</pre>
+          <div id="memory-backups" class="chip-row" style="margin-top:12px;"></div>
+        </article>
+
+        <article class="card" style="margin-top: 24px;">
+          <div class="card-head">
+            <div>
+              <div class="eyebrow">ACTIVE LEDGER</div>
+              <h2>Curated Rules (<span id="rules-count">0</span>)</h2>
+            </div>
+          </div>
+          <div id="rules-list" class="stack-list"></div>
+        </article>
+      </section>
+
+      <!-- VIEW 5: SOURCES & DOCS -->
+      <section class="view" id="view-sources" aria-labelledby="src-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">07 / CONTAINMENT, SOURCES &amp; CLI</div>
+            <h1 id="src-heading">Data Lineage &amp; Documentation</h1>
+            <p class="lead">Strict read-only ingestion into <code>~/NullAITech/zoth-memory-vault/data/memory_vault.db</code>. Original Hermes and AGY stores are never modified.</p>
+          </div>
+          <div class="head-actions">
+            <button class="btn btn-primary" id="btn-sync-sources" type="button">Run Full Re-Sync</button>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">INGESTED STORES</div>
+                <h2>Connected History Sources</h2>
+              </div>
+            </div>
+            <div id="sources-table" class="stack-list"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">ZOTHOS CLI &amp; API</div>
+                <h2>Command Reference</h2>
+              </div>
+            </div>
+            <pre class="code-box"># Sync all Hermes + AGY histories &amp; re-mine patterns
+zoth-memory-vault sync
+
+# Quick terminal stats &amp; top patterns
+zoth-memory-vault stats
+zoth-memory-vault patterns --category agent
+zoth-memory-vault search "still broken" --source hermes
+
+# Export curated rules to Markdown
+zoth-memory-vault export-rules &gt; WORKFLOW_RULES.md
+
+# Run local web workstation (loopback only)
+zoth-memory-vault serve --port 8160</pre>
+          </article>
+        </div>
+
+        <article class="card" style="margin-top: 24px;">
+          <div class="card-head">
+            <div>
+              <div class="eyebrow">EXISTING MEMORY FILES</div>
+              <h2>Captured Hermes &amp; AGY Memory Snapshots</h2>
+            </div>
+          </div>
+          <div id="memory-snapshots" class="snapshot-grid"></div>
+        </article>
+      </section>
+
+      <!-- VIEW 8: PLAYBOOK & MODEL MATRIX -->
+      <section class="view" id="view-playbook" aria-labelledby="pb-heading">
+        <div class="section-head">
+          <div>
+            <div class="eyebrow">08 / PERSONAL PLAYBOOK &amp; MODEL PERFORMANCE MATRIX</div>
+            <h1 id="pb-heading">Golden Prompts, Post-Mortems &amp; Model Fit</h1>
+            <p class="lead">Learn from your own cleanest zero-friction wins, diagnose your highest-friction stalled sessions, and see which models and Hermes profiles perform best per domain.</p>
+          </div>
+          <div class="head-actions">
+            <a class="btn btn-primary" href="/api/playbook?format=markdown" download="PERSONAL_PLAYBOOK.md">Download Playbook.md</a>
+          </div>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">MODEL PERFORMANCE MATRIX</div>
+                <h2>Models Ranked by Volume &amp; Friction</h2>
+              </div>
+            </div>
+            <div id="pb-model-matrix" class="stack-list" style="max-height: 380px; overflow-y: auto;"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">BEST FIT BY DOMAIN</div>
+                <h2>Lowest-Friction Model per Category</h2>
+              </div>
+            </div>
+            <div id="pb-domain-winners" class="stack-list" style="max-height: 380px; overflow-y: auto;"></div>
+          </article>
+        </div>
+
+        <div class="two-col">
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">WHAT WORKS BEST</div>
+                <h2>Golden Prompts (<span id="pb-golden-cnt">0</span>)</h2>
+              </div>
+            </div>
+            <div id="pb-golden-list" class="stack-list" style="max-height: 520px; overflow-y: auto;"></div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <div>
+                <div class="eyebrow">LESSONS LEARNED</div>
+                <h2>Friction Post-Mortems (<span id="pb-pm-cnt">0</span>)</h2>
+              </div>
+            </div>
+            <div id="pb-postmortem-list" class="stack-list" style="max-height: 520px; overflow-y: auto;"></div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="footer">
+    <div class="footer-left">
+      Engineered by <strong>Neal Frazier Tech</strong> (<a href="https://github.com/1nc0gn30" target="_blank" rel="noopener noreferrer">@1nc0gn30</a>) · <a href="https://nullai.tech" target="_blank" rel="noopener noreferrer">NullAI Platform</a>
+    </div>
+    <div class="footer-right">
+      <a href="https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X" target="_blank" rel="noopener noreferrer" class="footer-link">Buy Us a Coffee (Stripe)</a>
+      <button type="button" class="footer-link btn-link" id="btn-copy-sol" title="Copy Solana tip address">Solana Tip: GG2e…dXoK</button>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
