@@ -16,29 +16,71 @@ Self-contained local memory workstation consolidating **Hermes Agent** and **AGY
 
 ## How It Works
 - **Storage**: `~/NullAITech/zoth-memory-vault/data/memory_vault.db` (SQLite WAL + FTS5).
-- **Server**: Zero-dependency Python 3 `ThreadingHTTPServer` bound strictly to `127.0.0.1:8161` (loopback-only for personal privacy).
-- **Frontend**: Editorial Ledger workstation with Obsidian Dark & Editorial Ivory Light modes, live 24-hour cadence Canvas chart, split-pane Pattern Radar, and full thread reader.
+- **Server**: Zero-dependency Python 3 `ThreadingHTTPServer` bound strictly to `127.0.0.1:8161` (`http://127.0.0.1:8161`, loopback-only for local privacy).
+- **Systemd Daemon**: Managed via `chronicle-vault.service` (`systemctl --user status chronicle-vault.service` / `systemctl --user restart chronicle-vault.service`).
+- **Zoth Studio v2 Integration**: Embedded as a live workstation route at `http://127.0.0.1:3000/tools/zoth-memory-vault` backed by the `:8161` API.
+- **MCP Server**: Zero-dependency stdio JSON-RPC 2.0 server (`zoth-memory-vault mcp` / `mcp_server.py`) exposing 5 memory, recall, and continuity tools to Hermes and AGY.
+- **Frontend**: Editorial Ledger workstation with Obsidian Dark & Editorial Ivory Light modes, 24-hour cadence Canvas chart, split-pane Pattern Radar, Continuity Radar, Playbook, Model Matrix, and full thread reader.
 
-## ZothOS CLI Commands
+## ZothOS CLI & MCP Commands
 ```bash
-# Re-ingest all Hermes + AGY histories and re-run pattern mining
+# Start the local web workstation on loopback :8161 (or manage via systemd --user)
+zoth-memory-vault serve --port 8161 --host 127.0.0.1
+systemctl --user status chronicle-vault.service
+
+# Full read-only ingest from Hermes + AGY, pattern mining, taxonomy, watchlist, and continuity
 zoth-memory-vault sync
 
-# Print consolidated vault statistics
+# Fast incremental sync of sessions modified in the last N hours (default: 24)
+zoth-memory-vault sync-recent [--hours 24]
+
+# Re-run pattern mining, taxonomy, watchlist, and continuity without re-ingesting
+zoth-memory-vault analyze
+
+# Run zero-dependency JSON-RPC 2.0 MCP server over stdio
+zoth-memory-vault mcp
+
+# Print consolidated vault statistics and per-source counts
 zoth-memory-vault stats [--json]
 
-# List detected workflow & rhetorical patterns
-zoth-memory-vault patterns [--category user|agent|rhetoric|sustainability] [--json]
+# List detected workflow, agent friction, rhetorical, and sustainability patterns
+zoth-memory-vault patterns [--category all|user|agent|rhetoric|sustainability] [--json]
 
-# Full-text search across all consolidated conversations
-zoth-memory-vault search "still broken" [--source hermes|agy] [--json]
+# Full-text FTS5 search across consolidated Hermes + AGY conversations
+zoth-memory-vault search "still broken" [--source all|hermes|agy] [--limit 20] [--json]
+
+# Auto-connect a topic or prompt to past memories, breakage risks, and parked ideas
+zoth-memory-vault recall "zoth-studio" [--project <name>] [--json]
+
+# Detect active Hermes & AGY sessions and emit live continuity briefs
+zoth-memory-vault live [--json]
+
+# Lint a draft prompt against history, breakage risks, and clarity rules
+zoth-memory-vault preflight "draft prompt text" [--json]
+
+# Mark continuity item(s) as resolved, dismissed, promoted, or open
+zoth-memory-vault resolve <id|conversation_id|query> [--status resolved|dismissed|promoted|open] [--type all|unfinished|innovation] [--limit 20] [--json]
+
+# Print weekly workflow coaching digest as Markdown
+zoth-memory-vault digest
+
+# Print Golden Prompt Playbook & Post-Mortems
+zoth-memory-vault playbook [--json]
+
+# Show Model & Profile Performance Matrix across domains
+zoth-memory-vault models [--json]
+
+# Show conversation domain and outcome breakdown
+zoth-memory-vault categories [--json]
 
 # Export curated standing rules as Markdown
 zoth-memory-vault export-rules > WORKFLOW_RULES.md
+```
 
-# Start the local web workstation (or manage via systemd --user)
-zoth-memory-vault serve --port 8161
-systemctl --user status chronicle-vault.service
+## Verification
+```bash
+# End-to-end API, CLI, persistence, and MCP stdio verification (16 checks)
+python3 test_vault.py
 ```
 
 ## License & Support
