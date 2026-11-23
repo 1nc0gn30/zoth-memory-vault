@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Chronicle Vault (zoth-memory-vault) — HTTP API & Static Workstation Server.
-Default bind: 127.0.0.1:8160 (loopback-only for personal memory privacy).
+Default bind: 127.0.0.1:8161 (loopback-only for personal memory privacy).
 """
 
 import json
@@ -26,7 +26,7 @@ from watchlist import run_watchlist_and_phrases, scan_detectors, seed_default_de
 
 BASE_DIR = Path(__file__).resolve().parent
 PUBLIC_DIR = BASE_DIR / "public"
-DEFAULT_PORT = int(os.environ.get("MEMORY_VAULT_PORT", "8160"))
+DEFAULT_PORT = int(os.environ.get("MEMORY_VAULT_PORT", "8161"))
 
 SYNC_LOCK = threading.Lock()
 SYNC_STATE = {"running": False, "last_result": None, "last_error": None}
@@ -75,6 +75,20 @@ class VaultHandler(BaseHTTPRequestHandler):
         # Quiet clean access logging
         pass
 
+    def _send_loopback_cors(self):
+        origin = self.headers.get("Origin", "")
+        if origin.startswith("http://127.0.0.1:") or origin.startswith("http://localhost:") or origin in ("http://127.0.0.1", "http://localhost"):
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept")
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self._send_loopback_cors()
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
     def send_json(self, data, status=200):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
@@ -82,6 +96,7 @@ class VaultHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self._send_loopback_cors()
         self.end_headers()
         self.wfile.write(body)
 

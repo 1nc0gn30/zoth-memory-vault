@@ -233,7 +233,7 @@ RECOMMENDED_STARTER_RULES = [
         "title": "Auto-Connect Past Memories Before Non-Trivial Work",
         "remove_phrase": "Starting work blind without checking unfinished loops or past failures on the same repo",
         "replace_with": "Run `zoth-memory-vault recall \"<topic or repo>\"` before major edits to surface related threads, breakage risks, and parked ideas.",
-        "directive": "When a conversation touches an existing repo, tool, or recurring topic, run `zoth-memory-vault recall \"<topic or repo>\"` (or GET http://127.0.0.1:8160/api/continuity/recall?q=...) to auto-connect past Hermes + AGY memories, flag repetitive asks, warn about unfinished/fragile work that could break, and keep parked innovation ideas on track.",
+        "directive": "When a conversation touches an existing repo, tool, or recurring topic, run `zoth-memory-vault recall \"<topic or repo>\"` (or GET http://127.0.0.1:8161/api/continuity/recall?q=...) to auto-connect past Hermes + AGY memories, flag repetitive asks, warn about unfinished/fragile work that could break, and keep parked innovation ideas on track.",
     },
     {
         "pattern_id": "continuity_auto_recall_agy",

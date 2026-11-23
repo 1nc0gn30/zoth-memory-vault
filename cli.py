@@ -96,7 +96,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd")
 
     p_serve = sub.add_parser("serve", help="Start the Chronicle Vault web workstation")
-    p_serve.add_argument("--port", type=int, default=8160)
+    p_serve.add_argument("--port", type=int, default=8161)
     p_serve.add_argument("--host", type=str, default="127.0.0.1")
 
     sub.add_parser("sync", help="Read-only full ingest from Hermes + AGY and re-run pattern mining")

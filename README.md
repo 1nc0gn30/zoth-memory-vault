@@ -16,7 +16,7 @@ Self-contained local memory workstation consolidating **Hermes Agent** and **AGY
 
 ## How It Works
 - **Storage**: `~/NullAITech/zoth-memory-vault/data/memory_vault.db` (SQLite WAL + FTS5).
-- **Server**: Zero-dependency Python 3 `ThreadingHTTPServer` bound strictly to `127.0.0.1:8160` (loopback-only for personal privacy).
+- **Server**: Zero-dependency Python 3 `ThreadingHTTPServer` bound strictly to `127.0.0.1:8161` (loopback-only for personal privacy).
 - **Frontend**: Editorial Ledger workstation with Obsidian Dark & Editorial Ivory Light modes, live 24-hour cadence Canvas chart, split-pane Pattern Radar, and full thread reader.
 
 ## ZothOS CLI Commands
@@ -37,7 +37,7 @@ zoth-memory-vault search "still broken" [--source hermes|agy] [--json]
 zoth-memory-vault export-rules > WORKFLOW_RULES.md
 
 # Start the local web workstation (or manage via systemd --user)
-zoth-memory-vault serve --port 8160
+zoth-memory-vault serve --port 8161
 systemctl --user status chronicle-vault.service
 ```
 
