@@ -27,6 +27,7 @@ const state = {
   selectedConvId: null,
   showTools: false,
   phraseBucket: "user_phrase",
+  contStatus: "open",
   overviewData: null,
 };
 
@@ -509,38 +510,113 @@ async function detectLiveContinuity() {
   }
 }
 
+function updateContinuityCounts(counts = {}) {
+  const unfOpen = Number(counts.unfinished_open || 0);
+  const innOpen = Number(counts.innovation_open || 0);
+  const resolved = Number(counts.resolved || 0);
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = fmtNum(val);
+  };
+  setTxt("cont-unf-cnt", unfOpen);
+  setTxt("cont-inn-cnt", innOpen);
+  setTxt("cont-hdr-unf", unfOpen);
+  setTxt("cont-hdr-inn", innOpen);
+  setTxt("cont-resolved-cnt", resolved);
+  setTxt("cont-tab-resolved", resolved);
+}
+
+async function resolveContinuityItem(itemId, nextStatus, btnEl) {
+  const card = btnEl?.closest(".row-card");
+  if (btnEl) btnEl.disabled = true;
+  try {
+    const res = await api("/api/continuity/resolve", {
+      method: "POST",
+      body: JSON.stringify({ id: Number(itemId), status: nextStatus }),
+    });
+    const labels = {
+      resolved: "Marked resolved",
+      promoted: "Promoted idea",
+      dismissed: "Item dismissed",
+      open: "Reopened item",
+    };
+    toast(labels[nextStatus] || `Marked as ${nextStatus}`);
+    if (card && state.contStatus !== "all" && state.contStatus !== nextStatus) {
+      card.remove();
+    }
+    await loadContinuity();
+    return res;
+  } catch (e) {
+    if (btnEl) btnEl.disabled = false;
+    toast("Update failed: " + e.message);
+  }
+}
+
 async function loadContinuity() {
   try {
+    const statusParam = encodeURIComponent(state.contStatus || "open");
     const [unf, inn] = await Promise.all([
-      api(`/api/continuity/overview?type=unfinished&status=open&redact=${state.redact ? 1 : 0}`),
-      api(`/api/continuity/overview?type=innovation&status=open&redact=${state.redact ? 1 : 0}`),
+      api(`/api/continuity/overview?type=unfinished&status=${statusParam}&redact=${state.redact ? 1 : 0}`),
+      api(`/api/continuity/overview?type=innovation&status=${statusParam}&redact=${state.redact ? 1 : 0}`),
     ]);
-    document.getElementById("cont-unf-cnt").textContent = fmtNum(unf.counts?.unfinished_open || 0);
-    document.getElementById("cont-inn-cnt").textContent = fmtNum(inn.counts?.innovation_open || 0);
+    updateContinuityCounts(unf.counts || inn.counts || {});
 
-    const renderList = (containerId, items, actionLabel, nextStatus) => {
+    const statusBadge = (st) => {
+      const cls =
+        st === "resolved" || st === "promoted"
+          ? "tag-strength"
+          : st === "dismissed"
+          ? "tag-remove"
+          : "tag-watch";
+      return `<span class="tag ${cls}">${esc(st)}</span>`;
+    };
+
+    const renderList = (containerId, items, itemType) => {
       const box = document.getElementById(containerId);
+      const isOpenFilter = state.contStatus === "open";
+      const emptyMsg = isOpenFilter
+        ? "Queue is clear."
+        : `No ${esc(state.contStatus)} items in this queue.`;
+
       box.innerHTML = items.length
         ? items
-            .map(
-              (it) => `<div class="row-card" style="cursor:default;">
+            .map((it) => {
+              const st = it.status || "open";
+              const isOpen = st === "open";
+              const actions = isOpen
+                ? itemType === "unfinished"
+                  ? `
+                    <button class="btn btn-sm btn-resolve" data-cont-id="${it.id}" data-cont-status="resolved" type="button" aria-label="Mark resolved: ${esc(it.title)}">Mark Resolved</button>
+                    <button class="btn btn-sm btn-dismiss" data-cont-id="${it.id}" data-cont-status="dismissed" type="button" aria-label="Dismiss: ${esc(it.title)}">Dismiss</button>
+                    <button class="btn btn-sm btn-ghost" data-jump-cont-conv="${esc(it.conversation_id)}" type="button">Thread</button>
+                  `
+                  : `
+                    <button class="btn btn-sm btn-resolve" data-cont-id="${it.id}" data-cont-status="resolved" type="button" aria-label="Mark resolved: ${esc(it.title)}">Mark Resolved</button>
+                    <button class="btn btn-sm btn-ghost" data-cont-id="${it.id}" data-cont-status="promoted" type="button" aria-label="Promote: ${esc(it.title)}">Promote</button>
+                    <button class="btn btn-sm btn-dismiss" data-cont-id="${it.id}" data-cont-status="dismissed" type="button" aria-label="Dismiss: ${esc(it.title)}">Dismiss</button>
+                    <button class="btn btn-sm btn-ghost" data-jump-cont-conv="${esc(it.conversation_id)}" type="button">Thread</button>
+                  `
+                : `
+                  <button class="btn btn-sm btn-ghost" data-cont-id="${it.id}" data-cont-status="open" type="button" aria-label="Reopen: ${esc(it.title)}">Reopen</button>
+                  <button class="btn btn-sm btn-ghost" data-jump-cont-conv="${esc(it.conversation_id)}" type="button">Thread</button>
+                `;
+
+              return `<div class="row-card" style="cursor:default;" data-cont-card="${it.id}">
                 <div class="row-top">
-                  <div>
+                  <div class="cont-meta">
                     <span class="tag tag-${esc(it.family)}">${esc(it.family)}</span>
                     <span class="tag">${esc(it.project)}</span>
+                    ${!isOpen || state.contStatus === "all" ? statusBadge(st) : ""}
                     <span class="mono-dim">${fmtDate(it.timestamp_iso)}</span>
-                  </div>
-                  <div class="chip-row">
-                    <button class="btn btn-sm btn-ghost" data-jump-cont-conv="${esc(it.conversation_id)}" type="button">Thread</button>
-                    <button class="btn btn-sm btn-ghost" data-cont-status="${it.id}" data-next="${nextStatus}" type="button">${actionLabel}</button>
                   </div>
                 </div>
                 <div class="row-title" style="margin:4px 0;">${esc(it.title)}</div>
                 <div class="row-sub">${esc(it.snippet)}</div>
-              </div>`
-            )
+                <div class="cont-actions">${actions}</div>
+              </div>`;
+            })
             .join("")
-        : '<div class="empty-state">Queue is clear.</div>';
+        : `<div class="empty-state">${emptyMsg}</div>`;
 
       box.querySelectorAll("[data-jump-cont-conv]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -548,20 +624,15 @@ async function loadContinuity() {
           switchView("conversations");
         });
       });
-      box.querySelectorAll("[data-cont-status]").forEach((btn) => {
-        btn.addEventListener("click", async () => {
-          await api(`/api/continuity/items/${btn.dataset.contStatus}`, {
-            method: "PATCH",
-            body: JSON.stringify({ status: btn.dataset.next }),
-          });
-          toast(`Marked as ${btn.dataset.next}`);
-          loadContinuity();
+      box.querySelectorAll("[data-cont-id]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          resolveContinuityItem(btn.dataset.contId, btn.dataset.contStatus, btn);
         });
       });
     };
 
-    renderList("cont-unfinished-list", unf.items || [], "Resolve", "resolved");
-    renderList("cont-innovation-list", inn.items || [], "Promote", "promoted");
+    renderList("cont-unfinished-list", unf.items || [], "unfinished");
+    renderList("cont-innovation-list", inn.items || [], "innovation");
   } catch (e) {
     toast("Failed to load continuity: " + e.message);
   }
@@ -1410,6 +1481,13 @@ document.addEventListener("DOMContentLoaded", () => {
     }
   });
   document.getElementById("btn-detect-live").addEventListener("click", detectLiveContinuity);
+  document.getElementById("cont-status-chips").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-cont-filter]");
+    if (!btn) return;
+    state.contStatus = btn.dataset.contFilter;
+    document.querySelectorAll("#cont-status-chips .chip").forEach((c) => c.classList.toggle("active", c === btn));
+    loadContinuity();
+  });
   document.getElementById("btn-copy-brief").addEventListener("click", async () => {
     if (!lastInjectableBrief) return toast("Run Recall or Detect Active first");
     await navigator.clipboard.writeText(lastInjectableBrief);

@@ -249,6 +249,11 @@
             <p class="lead">Auto-connect active Hermes and AGY work to related past memories — flagging repetitive asks, unfinished fragile threads that could break, and innovation ideas worth keeping on track.</p>
           </div>
           <div class="head-actions">
+            <div class="cont-summary-pills" aria-live="polite">
+              <span class="status-pill">Open Loops: <strong id="cont-hdr-unf">0</strong></span>
+              <span class="status-pill">Parked Ideas: <strong id="cont-hdr-inn">0</strong></span>
+              <span class="status-pill status-pill-ok">Resolved: <strong id="cont-resolved-cnt">0</strong></span>
+            </div>
             <button class="btn btn-primary" id="btn-detect-live" type="button">Detect Active Hermes &amp; AGY</button>
           </div>
         </div>
@@ -270,6 +275,16 @@
             <div class="empty-state">Enter a topic above or click "Detect Active Hermes &amp; AGY" to auto-link your current session to past memories, breakage warnings, and parked ideas.</div>
           </div>
         </article>
+
+        <div class="filter-bar cont-filter-bar">
+          <div class="chip-row" id="cont-status-chips" role="group" aria-label="Filter continuity items by status">
+            <button class="chip active" data-cont-filter="open" type="button">Open</button>
+            <button class="chip" data-cont-filter="resolved" type="button">Resolved (<span id="cont-tab-resolved">0</span>)</button>
+            <button class="chip" data-cont-filter="promoted" type="button">Promoted</button>
+            <button class="chip" data-cont-filter="dismissed" type="button">Dismissed</button>
+            <button class="chip" data-cont-filter="all" type="button">All</button>
+          </div>
+        </div>
 
         <div class="two-col">
           <article class="card">
