@@ -87,7 +87,9 @@ def main():
     print(f"[PASS] /api/analytics/models: {len(mx['by_model'])} models, {len(mx['domain_best_model'])} domain winners")
 
     mcp_in = '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}\n{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}\n'
-    mcp_out = subprocess.check_output(["python3", "/home/zoth/NullAITech/zoth-memory-vault/mcp_server.py"], input=mcp_in, text=True)
+    from pathlib import Path
+    mcp_script = str(Path(__file__).resolve().parent / "mcp_server.py")
+    mcp_out = subprocess.check_output(["python3", mcp_script], input=mcp_in, text=True)
     mcp_lines = [json.loads(l) for l in mcp_out.strip().splitlines() if l.strip()]
     assert len(mcp_lines) == 2 and len(mcp_lines[1]["result"]["tools"]) == 5
     print("[PASS] mcp_server.py stdio JSON-RPC 2.0: 5 MCP tools verified")

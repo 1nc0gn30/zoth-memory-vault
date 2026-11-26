@@ -11,13 +11,41 @@ Self-contained local memory workstation consolidating **Hermes Agent** and **AGY
   4. **Sustainability** — 24-hour session cadence vs. friction windows (highlighting 00:00–04:59 late-night marathons) and multi-project context switching.
 - **Custom Watchlist & Blindspot Phrase Miner**: Define custom phrase or regex detectors across User, AI Agent, or Both roles (live-scanned across 200,000+ messages), plus automatic n-gram mining of your recurring phrases, agent openers, and agent closers.
 - **Safe Hermes Memory Sync**: Preview unified diffs before applying promoted rules into `~/.hermes/memories/MEMORY.md`, `USER.md`, or `~/.hermes/SOUL.md` inside clearly fenced `CHRONICLE-VAULT-RULES` blocks with automatic timestamped backups and one-click rollback.
-- **Unified FTS5 Conversation Archive**: Sub-50ms full-text search across 200,000+ messages with inline pattern flags, secret redaction (ON by default), and personal reflection notes.
+- **Unified FTS5 Conversation Archive**: Sub-50ms full-text search across 200,000+ messages with inline pattern flags, **ingest-time secret redaction** (masking API keys, GitHub/Slack tokens, Bearer headers, and private keys before SQLite & FTS5 storage while preserving `has_secrets=1` telemetry), `0600` SQLite file permissions (`0700` data dir), and personal reflection notes.
 - **Rules & Hygiene Workbench**: Promote any pattern into a standing rule targeting `MEMORY.md`, `USER.md`, `SOUL.md`, or `AGY_RULES`, add custom "Remove X → Shift to Y" entries, and export clean `WORKFLOW_RULES.md`.
 
 ## How It Works
 - **Storage**: `~/NullAITech/zoth-memory-vault/data/memory_vault.db` (SQLite WAL + FTS5).
 - **Server**: Zero-dependency Python 3 `ThreadingHTTPServer` bound strictly to `127.0.0.1:8161` (`http://127.0.0.1:8161`, loopback-only for local privacy).
-- **Systemd Daemon**: Managed via `chronicle-vault.service` (`systemctl --user status chronicle-vault.service` / `systemctl --user restart chronicle-vault.service`).
+- **Systemd Daemon & Timer**: Managed via `chronicle-vault.service` (`:8161`) and the 30-minute incremental sync timer `chronicle-vault-sync.timer` → `chronicle-vault-sync.service`.
+
+## Incremental Sync Timer (`chronicle-vault-sync.timer`)
+Packaged identically in `~/.config/systemd/user/` and ZothOS chroot (`etc/systemd/user/`, enabled via `timers.target.wants/chronicle-vault-sync.timer`).
+
+- **Schedule**: Fires `5min` after boot and every `30min` (`Persistent=true`, `RandomizedDelaySec=2min`, `AccuracySec=30s`).
+- **Hardening & Bounds**: Runs `/usr/local/bin/zoth-memory-vault sync-recent --hours 24 --lock-file %t/chronicle-vault-sync.lock --json` with `NoNewPrivileges=yes`, `PrivateTmp=yes`, `UMask=0077`, `TimeoutStartSec=120`, `MemoryMax=512M`, `CPUQuota=100%`, `Nice=15`, `IOSchedulingClass=idle`, `KillMode=control-group`, and `SyslogIdentifier=chronicle-vault-sync`.
+- **Watermarked Multi-Source Coverage**: Covers `~/.hermes/state.db`, all `~/.hermes/profiles/*/state.db`, `~/.hermes/webchat/history.jsonl`, `~/.gemini/antigravity-cli/brain/*/…/transcript.jsonl`, `~/.gemini/antigravity-cli/history.jsonl`, and `memory_snapshots` (`USER.md`, `MEMORY.md`, `SOUL.md`, `GEMINI.md`). Unchanged sessions/files are skipped via `sync_watermarks` (`0` row-ID churn, incremental FTS5 updates, and targeted friction/categorization/continuity updates).
+- **Cross-Process Lock & Privacy**: Uses non-blocking `fcntl.flock` shared across `chronicle-vault-sync.service`, `zoth-memory-vault sync`, and `:8161 POST /api/sync`. Enforces `0700` on `data/`, `0600` on `data/memory_vault.db` (`-wal`/`-shm`), ingest-time secret redaction, symlink rejection, and 32 MiB/file caps.
+
+```bash
+# Inspect timer schedule, last run result, CPU, and peak memory
+systemctl --user status chronicle-vault-sync.timer chronicle-vault-sync.service
+systemctl --user list-timers chronicle-vault-sync.timer
+
+# Enable/start the timer or trigger a manual incremental sync immediately
+systemctl --user enable --now chronicle-vault-sync.timer
+systemctl --user start chronicle-vault-sync.service
+
+# Stream structured JSON sync logs (SyslogIdentifier=chronicle-vault-sync)
+journalctl --user -u chronicle-vault-sync.service -n 50 --no-pager
+
+# Zero-write dry-run preview & health/watermark status check
+zoth-memory-vault sync-recent --dry-run --json
+zoth-memory-vault sync-recent --status --json
+
+# Idempotent one-time backfill to redact any legacy unredacted secret rows
+zoth-memory-vault sync-recent --redact-backfill
+```
 - **Zoth Studio v2 Integration**: Embedded as a live workstation route at `http://127.0.0.1:3000/tools/zoth-memory-vault` backed by the `:8161` API.
 - **MCP Server**: Zero-dependency stdio JSON-RPC 2.0 server (`zoth-memory-vault mcp` / `mcp_server.py`) exposing 5 memory, recall, and continuity tools to Hermes and AGY.
 - **Frontend**: Editorial Ledger workstation with Obsidian Dark & Editorial Ivory Light modes, 24-hour cadence Canvas chart, split-pane Pattern Radar, Continuity Radar, Playbook, Model Matrix, and full thread reader.

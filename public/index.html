@@ -56,7 +56,7 @@
             "name": "How does Chronicle Vault protect sensitive tokens or API keys?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Chronicle Vault runs 100% locally on loopback (127.0.0.1) with zero external telemetry and includes a toggleable Secret Redaction filter enabled by default."
+              "text": "Chronicle Vault runs 100% locally on loopback (127.0.0.1) with zero external telemetry, redacts API keys and tokens at ingest time before SQLite and FTS5 storage (0600 permissions), and also enforces view-time masking."
             }
           },
           {
@@ -81,7 +81,7 @@
       <div class="brand">
         <span class="brand-mark" aria-hidden="true"></span>
         <div>
-          <div class="brand-title">Chronicle Vault <span class="badge-ver">v1.0</span></div>
+          <div class="brand-title">Chronicle Vault <span class="badge-ver">v2.1</span></div>
           <div class="brand-sub">HERMES + AGY CONTAINED MEMORY LEDGER</div>
         </div>
       </div>
@@ -153,6 +153,17 @@
         </div>
 
         <div class="kpi-grid" id="ov-kpis"></div>
+
+        <article class="card sync-banner" id="ov-sync-bar" aria-label="Incremental Sync Timer and Last Sync" style="margin-bottom: 24px;">
+          <div class="sync-banner-head">
+            <div>
+              <div class="eyebrow">INCREMENTAL SYNC TIMER · CHRONICLE-VAULT-SYNC.TIMER</div>
+              <h2 id="ov-sync-title">Loading timer telemetry…</h2>
+            </div>
+            <div class="sync-badges" id="ov-sync-badges"></div>
+          </div>
+          <div class="sync-meta-grid" id="ov-sync-meta"></div>
+        </article>
 
         <article class="card" style="margin-bottom: 24px;">
           <div class="card-head">

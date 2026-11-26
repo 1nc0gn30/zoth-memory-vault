@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """
 Chronicle Vault (zoth-memory-vault) — Contained SQLite + FTS5 storage layer.
-Strictly self-contained in ~/NullAITech/zoth-memory-vault/data/memory_vault.db.
+Strictly self-contained in ~/NullAITech/zoth-memory-vault/data/memory_vault.db
+(or CHRONICLE_VAULT_DB / explicit db_path override).
 Never mutates source Hermes or AGY databases.
 """
 
+import contextlib
+import fcntl
 import os
 import re
 import sqlite3
+import time
 from pathlib import Path
+from typing import Dict, Iterator, Optional, Union
 
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
@@ -24,6 +29,82 @@ SECRET_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]+ PRIVATE KEY-----[\s\S]*?-----END [A-Z ]+ PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
     (re.compile(r"(?i)((?:api_key|secret_key|access_token|password|passwd|stripe_secret)\s*[:=]\s*['\"]?)([A-Za-z0-9_\-\.\/\+]{16,})(['\"]?)"), r"\1[REDACTED]\3"),
 ]
+
+
+class SyncLockError(RuntimeError):
+    """Raised when another process already holds the Chronicle Vault sync lock."""
+
+
+def default_lock_path() -> Path:
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR")
+    if runtime_dir and Path(runtime_dir).is_dir():
+        return Path(runtime_dir) / "chronicle-vault-sync.lock"
+    return Path("/tmp") / f"chronicle-vault-sync-{os.getuid()}.lock"
+
+
+@contextlib.contextmanager
+def acquire_sync_lock(
+    lock_path: Optional[Union[str, Path]] = None,
+    timeout: float = 0.0,
+) -> Iterator[Path]:
+    """Cross-process advisory exclusive lock shared by timer, CLI, and :8161 server."""
+    target = Path(lock_path) if lock_path else default_lock_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(target), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        try:
+            os.fchmod(fd, 0o600)
+        except OSError:
+            pass
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise SyncLockError(f"Sync lock is held by another process: {target}")
+                time.sleep(0.05)
+        try:
+            os.ftruncate(fd, 0)
+            os.write(fd, f"{os.getpid()}\n".encode("ascii"))
+        except OSError:
+            pass
+        yield target
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(fd)
+
+
+def resolve_db_path(db_path: Optional[Union[str, Path]] = None) -> Path:
+    if db_path is not None:
+        return Path(db_path).expanduser().resolve()
+    env_override = os.environ.get("CHRONICLE_VAULT_DB", "").strip()
+    if env_override:
+        return Path(env_override).expanduser().resolve()
+    return Path(DB_PATH)
+
+
+def enforce_db_permissions(db_file: Path) -> None:
+    """Ensure private directory (0700) and DB + WAL/SHM sidecar permissions (0600)."""
+    try:
+        if db_file.parent.exists():
+            os.chmod(db_file.parent, 0o700)
+    except OSError:
+        pass
+    for candidate in (
+        db_file,
+        Path(f"{db_file}-wal"),
+        Path(f"{db_file}-shm"),
+    ):
+        try:
+            if candidate.exists() and not candidate.is_symlink():
+                os.chmod(candidate, 0o600)
+        except OSError:
+            pass
 
 
 def redact_secrets(text: str) -> str:
@@ -44,19 +125,42 @@ def has_secrets(text: str) -> bool:
     return False
 
 
-def get_conn(readonly: bool = False) -> sqlite3.Connection:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    if readonly and DB_PATH.exists():
-        conn = sqlite3.connect(f"file:{DB_PATH}?mode=ro", uri=True, timeout=30)
+def get_conn(readonly: bool = False, db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connection:
+    target = resolve_db_path(db_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not readonly:
+        try:
+            os.chmod(target.parent, 0o700)
+        except OSError:
+            pass
+
+    if readonly and target.exists():
+        conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=30)
     else:
-        conn = sqlite3.connect(str(DB_PATH), timeout=30)
+        conn = sqlite3.connect(str(target), timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 30000")
     if not readonly:
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("PRAGMA temp_store=MEMORY")
+        enforce_db_permissions(target)
     return conn
+
+
+def commit_with_retry(conn: sqlite3.Connection, max_retries: int = 5) -> None:
+    """Commit with bounded retry on transient SQLITE_BUSY / database locked errors."""
+    for attempt in range(max_retries):
+        try:
+            conn.commit()
+            return
+        except sqlite3.OperationalError as exc:
+            if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                raise
+            if attempt >= max_retries - 1:
+                raise
+            time.sleep(0.1 * (attempt + 1))
 
 
 SCHEMA_SQL = """
@@ -138,6 +242,15 @@ CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
     content='messages',
     content_rowid='id',
     tokenize='unicode61 remove_diacritics 2'
+);
+
+CREATE TABLE IF NOT EXISTS sync_watermarks (
+    source_key TEXT PRIMARY KEY,
+    mtime_ns INTEGER DEFAULT 0,
+    file_size INTEGER DEFAULT 0,
+    last_msg_id INTEGER DEFAULT 0,
+    content_hash TEXT DEFAULT '',
+    updated_at REAL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS patterns (
@@ -274,19 +387,151 @@ CREATE INDEX IF NOT EXISTS idx_cont_project ON continuity_items(project);
 """
 
 
-def init_db() -> sqlite3.Connection:
-    conn = get_conn(readonly=False)
+def init_db(db_path: Optional[Union[str, Path]] = None) -> sqlite3.Connection:
+    target = resolve_db_path(db_path)
+    conn = get_conn(readonly=False, db_path=target)
     conn.executescript(SCHEMA_SQL)
-    conn.commit()
+    commit_with_retry(conn)
+    enforce_db_permissions(target)
     return conn
+
+
+def delete_fts_for_conversation(conn: sqlite3.Connection, conv_id: str) -> None:
+    """Incrementally remove existing messages_fts rows for a single conversation BEFORE deleting messages."""
+    conn.execute(
+        """
+        INSERT INTO messages_fts(messages_fts, rowid, content, conversation_id, role)
+        SELECT 'delete', id, content, conversation_id, role
+        FROM messages
+        WHERE conversation_id = ?
+        """,
+        (conv_id,),
+    )
+
+
+def insert_fts_for_conversation(conn: sqlite3.Connection, conv_id: str) -> None:
+    """Incrementally index newly inserted messages for a single conversation."""
+    conn.execute(
+        """
+        INSERT INTO messages_fts(rowid, content, conversation_id, role)
+        SELECT id, content, conversation_id, role
+        FROM messages
+        WHERE conversation_id = ?
+        """,
+        (conv_id,),
+    )
 
 
 def rebuild_fts(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT INTO messages_fts(messages_fts) VALUES('rebuild')")
-    conn.commit()
+    commit_with_retry(conn)
+
+
+def prune_sync_runs(conn: sqlite3.Connection, keep: int = 500) -> int:
+    """Keep the most recent `keep` sync_runs rows so metadata stays compact."""
+    keep_n = max(10, int(keep))
+    cur = conn.execute(
+        """
+        DELETE FROM sync_runs
+        WHERE id NOT IN (
+            SELECT id FROM sync_runs ORDER BY id DESC LIMIT ?
+        )
+        """,
+        (keep_n,),
+    )
+    return cur.rowcount if cur.rowcount is not None and cur.rowcount > 0 else 0
+
+
+def redact_existing_secrets(conn: sqlite3.Connection) -> Dict[str, int]:
+    """
+    Idempotently redact any stored plaintext secrets in `messages` (and keep `messages_fts`
+    synchronized incrementally), plus `conversations`, `pattern_evidence`, `continuity_items`,
+    `phrase_stats`, and `memory_snapshots`. Preserves `has_secrets = 1` flags and all conversations.
+    """
+    msgs_redacted = 0
+    rows = conn.execute(
+        "SELECT id, conversation_id, role, content FROM messages WHERE has_secrets = 1"
+    ).fetchall()
+    for r in rows:
+        raw = r["content"] or ""
+        red = redact_secrets(raw)
+        if red != raw:
+            conn.execute(
+                """
+                INSERT INTO messages_fts(messages_fts, rowid, content, conversation_id, role)
+                VALUES ('delete', ?, ?, ?, ?)
+                """,
+                (r["id"], raw, r["conversation_id"], r["role"]),
+            )
+            conn.execute(
+                "UPDATE messages SET content = ?, char_len = ? WHERE id = ?",
+                (red, len(red), r["id"]),
+            )
+            conn.execute(
+                """
+                INSERT INTO messages_fts(rowid, content, conversation_id, role)
+                VALUES (?, ?, ?, ?)
+                """,
+                (r["id"], red, r["conversation_id"], r["role"]),
+            )
+            msgs_redacted += 1
+
+    convs_redacted = 0
+    for r in conn.execute("SELECT id, title, preview FROM conversations WHERE has_secrets = 1").fetchall():
+        t_raw = r["title"] or ""
+        p_raw = r["preview"] or ""
+        t_red = redact_secrets(t_raw)
+        p_red = redact_secrets(p_raw)
+        if t_red != t_raw or p_red != p_raw:
+            conn.execute(
+                "UPDATE conversations SET title = ?, preview = ? WHERE id = ?",
+                (t_red, p_red, r["id"]),
+            )
+            convs_redacted += 1
+
+    ev_redacted = 0
+    for r in conn.execute("SELECT id, snippet, conv_title FROM pattern_evidence").fetchall():
+        s_raw = r["snippet"] or ""
+        t_raw = r["conv_title"] or ""
+        if has_secrets(s_raw) or has_secrets(t_raw):
+            conn.execute(
+                "UPDATE pattern_evidence SET snippet = ?, conv_title = ? WHERE id = ?",
+                (redact_secrets(s_raw), redact_secrets(t_raw), r["id"]),
+            )
+            ev_redacted += 1
+
+    cont_redacted = 0
+    for r in conn.execute("SELECT id, title, snippet FROM continuity_items").fetchall():
+        t_raw = r["title"] or ""
+        s_raw = r["snippet"] or ""
+        if has_secrets(t_raw) or has_secrets(s_raw):
+            conn.execute(
+                "UPDATE continuity_items SET title = ?, snippet = ? WHERE id = ?",
+                (redact_secrets(t_raw), redact_secrets(s_raw), r["id"]),
+            )
+            cont_redacted += 1
+
+    snap_redacted = 0
+    for r in conn.execute("SELECT id, content FROM memory_snapshots").fetchall():
+        c_raw = r["content"] or ""
+        if has_secrets(c_raw):
+            conn.execute(
+                "UPDATE memory_snapshots SET content = ? WHERE id = ?",
+                (redact_secrets(c_raw), r["id"]),
+            )
+            snap_redacted += 1
+
+    commit_with_retry(conn)
+    return {
+        "messages_redacted": msgs_redacted,
+        "conversations_redacted": convs_redacted,
+        "evidence_redacted": ev_redacted,
+        "continuity_redacted": cont_redacted,
+        "snapshots_redacted": snap_redacted,
+    }
 
 
 if __name__ == "__main__":
     c = init_db()
-    print(f"Initialized database at {DB_PATH}")
+    print(f"Initialized database at {resolve_db_path()}")
     c.close()

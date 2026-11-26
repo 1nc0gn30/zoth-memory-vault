@@ -94,17 +94,30 @@ def classify_outcome(user_turns: int, assistant_turns: int, corrections: int, st
     return "Clean Ship"
 
 
-def run_categorization() -> dict:
-    conn = init_db()
+def categorize_conversations(conn, conv_ids=None) -> dict:
     ensure_taxonomy_columns(conn)
-
-    convs = conn.execute(
-        """
-        SELECT id, title, preview, project, user_turns, assistant_turns,
-               correction_count, stall_chains, tool_errors, friction_score
-        FROM conversations
-        """
-    ).fetchall()
+    if conv_ids is not None:
+        unique_ids = list(dict.fromkeys(conv_ids))
+        if not unique_ids:
+            return {"total_categorized": 0, "categories": [], "intents": [], "outcomes": []}
+        placeholders = ",".join("?" for _ in unique_ids)
+        convs = conn.execute(
+            f"""
+            SELECT id, title, preview, project, user_turns, assistant_turns,
+                   correction_count, stall_chains, tool_errors, friction_score
+            FROM conversations
+            WHERE id IN ({placeholders})
+            """,
+            unique_ids,
+        ).fetchall()
+    else:
+        convs = conn.execute(
+            """
+            SELECT id, title, preview, project, user_turns, assistant_turns,
+                   correction_count, stall_chains, tool_errors, friction_score
+            FROM conversations
+            """
+        ).fetchall()
 
     cat_counts = Counter()
     intent_counts = Counter()
@@ -113,7 +126,6 @@ def run_categorization() -> dict:
 
     for c in convs:
         cid = c["id"]
-        # Grab first 3 user/assistant snippets for richer domain accuracy
         sample_rows = conn.execute(
             "SELECT substr(content, 1, 350) FROM messages WHERE conversation_id=? AND role IN ('user','assistant') AND content IS NOT NULL ORDER BY seq ASC LIMIT 4",
             (cid,),
@@ -136,12 +148,12 @@ def run_categorization() -> dict:
         outcome_counts[outcome] += 1
         updates.append((dom, intent, outcome, cid))
 
-    conn.executemany(
-        "UPDATE conversations SET primary_category=?, intent_type=?, outcome_status=? WHERE id=?",
-        updates,
-    )
-    conn.commit()
-    conn.close()
+    if updates:
+        conn.executemany(
+            "UPDATE conversations SET primary_category=?, intent_type=?, outcome_status=? WHERE id=?",
+            updates,
+        )
+        conn.commit()
 
     return {
         "total_categorized": len(updates),
@@ -149,6 +161,14 @@ def run_categorization() -> dict:
         "intents": intent_counts.most_common(),
         "outcomes": outcome_counts.most_common(),
     }
+
+
+def run_categorization(db_path=None) -> dict:
+    conn = init_db(db_path=db_path)
+    try:
+        return categorize_conversations(conn, conv_ids=None)
+    finally:
+        conn.close()
 
 
 def get_taxonomy_summary(conn) -> dict:

@@ -47,8 +47,8 @@
   --accent-ink: #855e04;
   --accent-soft: rgba(184, 134, 11, 0.11);
   --accent-glow: rgba(184, 134, 11, 0.25);
-  --ok: #059669;
-  --ok-soft: rgba(5, 150, 105, 0.11);
+  --ok: #047857;
+  --ok-soft: rgba(4, 120, 87, 0.11);
   --warn: #b45309;
   --warn-soft: rgba(180, 83, 9, 0.11);
   --danger: #dc2626;
@@ -77,6 +77,52 @@ html, body {
   width: 100%;
   background: linear-gradient(90deg, transparent 0%, var(--accent) 22%, var(--accent) 78%, transparent 100%);
   box-shadow: 0 0 12px var(--accent-glow);
+}
+
+.sync-banner-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.sync-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.sync-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.sync-meta-item {
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sync-meta-wide {
+  grid-column: 1 / -1;
+}
+
+.sync-meta-label {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  color: var(--ink-3);
+  font-weight: 600;
 }
 
 /* Topbar */

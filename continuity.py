@@ -127,127 +127,158 @@ def extract_keywords(text: str, limit: int = 8) -> List[str]:
     return [w for w, _ in counts.most_common(limit)]
 
 
-def mine_continuity_items() -> dict:
-    """Scan all consolidated conversations to populate Unfinished Loops & Parked Innovation Ideas."""
-    conn = init_db()
+def mine_continuity_items(conn=None, conv_ids=None, db_path=None) -> dict:
+    """Scan consolidated conversations (or a targeted subset) to populate Unfinished Loops & Parked Innovation Ideas."""
+    owns_conn = conn is None
+    if owns_conn:
+        conn = init_db(db_path=db_path)
 
-    # Preserve user-updated statuses (resolved / promoted / dismissed)
-    preserved = {}
-    for r in conn.execute("SELECT item_type, conversation_id, status FROM continuity_items WHERE status != 'open'").fetchall():
-        preserved[(r["item_type"], r["conversation_id"])] = r["status"]
+    try:
+        if conv_ids is not None:
+            unique_ids = list(dict.fromkeys(conv_ids))
+            if not unique_ids:
+                return {"unfinished_open": 0, "innovation_open": 0, "total_items": 0}
+            placeholders = ",".join("?" for _ in unique_ids)
+            preserved = {}
+            for r in conn.execute(
+                f"SELECT item_type, conversation_id, status FROM continuity_items WHERE status != 'open' AND conversation_id IN ({placeholders})",
+                unique_ids,
+            ).fetchall():
+                preserved[(r["item_type"], r["conversation_id"])] = r["status"]
 
-    conn.execute("DELETE FROM continuity_items")
+            conn.execute(
+                f"DELETE FROM continuity_items WHERE conversation_id IN ({placeholders})",
+                unique_ids,
+            )
+            convs = conn.execute(
+                f"""
+                SELECT id, family, channel, title, preview, project, primary_category,
+                       outcome_status, friction_score, tool_errors, correction_count,
+                       started_at, started_iso
+                FROM conversations
+                WHERE id IN ({placeholders})
+                ORDER BY started_at DESC
+                """,
+                unique_ids,
+            ).fetchall()
+        else:
+            preserved = {}
+            for r in conn.execute("SELECT item_type, conversation_id, status FROM continuity_items WHERE status != 'open'").fetchall():
+                preserved[(r["item_type"], r["conversation_id"])] = r["status"]
 
-    convs = conn.execute(
-        """
-        SELECT id, family, channel, title, preview, project, primary_category,
-               outcome_status, friction_score, tool_errors, correction_count,
-               started_at, started_iso
-        FROM conversations
-        ORDER BY started_at DESC
-        """
-    ).fetchall()
+            conn.execute("DELETE FROM continuity_items")
 
-    unfinished_batch = []
-    innovation_batch = []
+            convs = conn.execute(
+                """
+                SELECT id, family, channel, title, preview, project, primary_category,
+                       outcome_status, friction_score, tool_errors, correction_count,
+                       started_at, started_iso
+                FROM conversations
+                ORDER BY started_at DESC
+                """
+            ).fetchall()
 
-    for c in convs:
-        cid = c["id"]
-        fam = c["family"]
-        channel = (c["channel"] or "").lower()
-        if channel in ("subagent", "oneshot"):
-            continue
+        unfinished_batch = []
+        innovation_batch = []
 
-        title = c["title"] or "Untitled session"
-        project = c["project"] or "general"
-        cat = c["primary_category"] or "General & Quick Ops"
-        ts = float(c["started_at"] or 0)
-        ts_iso = c["started_iso"] or ""
-        friction = float(c["friction_score"] or 0)
-
-        # Inspect last 6 user/assistant messages for unfinished state & all for innovation ideas
-        tail_msgs = conn.execute(
-            """
-            SELECT role, content, timestamp, timestamp_iso
-            FROM messages
-            WHERE conversation_id=? AND role IN ('user','assistant') AND content IS NOT NULL AND length(content) > 15
-            ORDER BY seq DESC
-            LIMIT 24
-            """,
-            (cid,),
-        ).fetchall()
-
-        if not tail_msgs:
-            continue
-
-        # 1. Check Unfinished / Fragile / High-Friction Loop
-        unf_match = None
-        unf_snip = ""
-        unf_ents = set(extract_entities(f"{title} {c['preview'] or ''}"))
-        for m in tail_msgs[:5]:
-            txt = clean_user_text(m["content"]) if m["role"] == "user" else m["content"]
-            if not txt or RE_AUTO_PROMPT.search(txt):
+        for c in convs:
+            cid = c["id"]
+            fam = c["family"]
+            channel = (c["channel"] or "").lower()
+            if channel in ("subagent", "oneshot"):
                 continue
-            unf_ents.update(extract_entities(txt[:600]))
-            mm = RE_UNFINISHED.search(txt)
-            if mm and not unf_match:
-                unf_match = mm
-                unf_snip = make_snippet(txt, mm, 240)
 
-        is_stalled_high = (c["outcome_status"] == "High-Friction / Stalled" and friction >= 50.0)
-        if (unf_match or is_stalled_high) and not _is_session_resolved(tail_msgs):
-            sev = "high" if (friction >= 55 or (unf_match and c["tool_errors"] >= 3)) else "medium"
-            if not unf_snip:
-                first_txt = clean_user_text(tail_msgs[0]["content"]) if tail_msgs[0]["role"] == "user" else tail_msgs[0]["content"]
-                unf_snip = f"High-friction/stalled thread (f:{friction}, {c['correction_count']} redirects, {c['tool_errors']} tool errors). Last note: {make_snippet(first_txt, None, 170)}"
-            status = preserved.get(("unfinished", cid), "open")
-            unfinished_batch.append((
-                "unfinished", cid, fam, project, cat, title[:120], unf_snip[:320],
-                json.dumps(sorted(unf_ents)[:10]), sev, status, ts, ts_iso
-            ))
+            title = redact_secrets(c["title"] or "Untitled session")
+            project = c["project"] or "general"
+            cat = c["primary_category"] or "General & Quick Ops"
+            ts = float(c["started_at"] or 0)
+            ts_iso = c["started_iso"] or ""
+            friction = float(c["friction_score"] or 0)
 
-        # 2. Check Innovation / Parked Ideas across ALL human user messages in the session
-        user_msgs = conn.execute(
-            """
-            SELECT content, timestamp, timestamp_iso
-            FROM messages
-            WHERE conversation_id=? AND role='user' AND content IS NOT NULL AND length(content) > 20
-            ORDER BY seq ASC
-            LIMIT 40
-            """,
-            (cid,),
-        ).fetchall()
-        for m in user_msgs:
-            txt = clean_user_text(m["content"])
-            if not txt or RE_AUTO_PROMPT.search(txt):
+            tail_msgs = conn.execute(
+                """
+                SELECT role, content, timestamp, timestamp_iso
+                FROM messages
+                WHERE conversation_id=? AND role IN ('user','assistant') AND content IS NOT NULL AND length(content) > 15
+                ORDER BY seq DESC
+                LIMIT 24
+                """,
+                (cid,),
+            ).fetchall()
+
+            if not tail_msgs:
                 continue
-            mi = RE_INNOVATION.search(txt)
-            if mi:
-                ents = sorted(set(extract_entities(f"{title} {txt[:500]}")))[:10]
-                snip = make_snippet(txt, mi, 240)
-                status = preserved.get(("innovation", cid), "open")
-                innovation_batch.append((
-                    "innovation", cid, fam, project, cat, title[:120], snip[:320],
-                    json.dumps(ents), "low", status, ts, ts_iso
+
+            unf_match = None
+            unf_snip = ""
+            unf_ents = set(extract_entities(f"{title} {c['preview'] or ''}"))
+            for m in tail_msgs[:5]:
+                txt = clean_user_text(m["content"]) if m["role"] == "user" else m["content"]
+                if not txt or RE_AUTO_PROMPT.search(txt):
+                    continue
+                unf_ents.update(extract_entities(txt[:600]))
+                mm = RE_UNFINISHED.search(txt)
+                if mm and not unf_match:
+                    unf_match = mm
+                    unf_snip = redact_secrets(make_snippet(txt, mm, 240))
+
+            is_stalled_high = (c["outcome_status"] == "High-Friction / Stalled" and friction >= 50.0)
+            if (unf_match or is_stalled_high) and not _is_session_resolved(tail_msgs):
+                sev = "high" if (friction >= 55 or (unf_match and c["tool_errors"] >= 3)) else "medium"
+                if not unf_snip:
+                    first_txt = clean_user_text(tail_msgs[0]["content"]) if tail_msgs[0]["role"] == "user" else tail_msgs[0]["content"]
+                    unf_snip = redact_secrets(
+                        f"High-friction/stalled thread (f:{friction}, {c['correction_count']} redirects, {c['tool_errors']} tool errors). Last note: {make_snippet(first_txt, None, 170)}"
+                    )
+                status = preserved.get(("unfinished", cid), "open")
+                unfinished_batch.append((
+                    "unfinished", cid, fam, project, cat, title[:120], unf_snip[:320],
+                    json.dumps(sorted(unf_ents)[:10]), sev, status, ts, ts_iso
                 ))
-                break
 
-    conn.executemany(
-        """
-        INSERT INTO continuity_items (
-            item_type, conversation_id, family, project, category, title, snippet,
-            entities_json, severity, status, timestamp, timestamp_iso
-        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
-        """,
-        unfinished_batch[:250] + innovation_batch[:250],
-    )
-    conn.commit()
-    conn.close()
-    return {
-        "unfinished_open": sum(1 for x in unfinished_batch[:250] if x[9] == "open"),
-        "innovation_open": sum(1 for x in innovation_batch[:250] if x[9] == "open"),
-        "total_items": min(250, len(unfinished_batch)) + min(250, len(innovation_batch)),
-    }
+            user_msgs = conn.execute(
+                """
+                SELECT content, timestamp, timestamp_iso
+                FROM messages
+                WHERE conversation_id=? AND role='user' AND content IS NOT NULL AND length(content) > 20
+                ORDER BY seq ASC
+                LIMIT 40
+                """,
+                (cid,),
+            ).fetchall()
+            for m in user_msgs:
+                txt = clean_user_text(m["content"])
+                if not txt or RE_AUTO_PROMPT.search(txt):
+                    continue
+                mi = RE_INNOVATION.search(txt)
+                if mi:
+                    ents = sorted(set(extract_entities(f"{title} {txt[:500]}")))[:10]
+                    snip = redact_secrets(make_snippet(txt, mi, 240))
+                    status = preserved.get(("innovation", cid), "open")
+                    innovation_batch.append((
+                        "innovation", cid, fam, project, cat, title[:120], snip[:320],
+                        json.dumps(ents), "low", status, ts, ts_iso
+                    ))
+                    break
+
+        conn.executemany(
+            """
+            INSERT INTO continuity_items (
+                item_type, conversation_id, family, project, category, title, snippet,
+                entities_json, severity, status, timestamp, timestamp_iso
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+            """,
+            unfinished_batch[:250] + innovation_batch[:250],
+        )
+        conn.commit()
+        return {
+            "unfinished_open": sum(1 for x in unfinished_batch[:250] if x[9] == "open"),
+            "innovation_open": sum(1 for x in innovation_batch[:250] if x[9] == "open"),
+            "total_items": min(250, len(unfinished_batch)) + min(250, len(innovation_batch)),
+        }
+    finally:
+        if owns_conn:
+            conn.close()
 
 
 VALID_CONTINUITY_STATUSES = {"open", "resolved", "promoted", "dismissed"}

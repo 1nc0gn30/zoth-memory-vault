@@ -106,8 +106,14 @@ def main():
     p_serve.add_argument("--host", type=str, default="127.0.0.1")
 
     sub.add_parser("sync", help="Read-only full ingest from Hermes + AGY and re-run pattern mining")
-    p_sr = sub.add_parser("sync-recent", help="Fast incremental sync of Hermes + AGY sessions modified in last N hours")
-    p_sr.add_argument("--hours", type=int, default=24)
+    p_sr = sub.add_parser("sync-recent", help="Fast watermarked incremental sync of Hermes + AGY sessions modified in last N hours")
+    p_sr.add_argument("--hours", type=float, default=24.0)
+    p_sr.add_argument("--dry-run", action="store_true", help="Report what would sync with zero DB writes")
+    p_sr.add_argument("--json", action="store_true", help="Emit strict JSON output")
+    p_sr.add_argument("--status", action="store_true", help="Report DB permissions, watermarks, latest sync run, and systemd timer state")
+    p_sr.add_argument("--db", type=str, default=None, help="Override SQLite database path")
+    p_sr.add_argument("--lock-file", type=str, default=None, help="Override cross-process fcntl.flock lockfile path")
+    p_sr.add_argument("--redact-backfill", action="store_true", help="Idempotently redact any stored secret rows and refresh FTS5")
     sub.add_parser("mcp", help="Run zero-dependency JSON-RPC 2.0 MCP server over stdio")
     sub.add_parser("analyze", help="Re-run pattern mining over consolidated DB")
 
@@ -165,8 +171,49 @@ def main():
         cont = mine_continuity_items()
         print(json.dumps({"ingest": ing, "analysis": ana, "taxonomy": cat, "watchlist": wl, "continuity": cont}, indent=2))
     elif args.cmd == "sync-recent":
-        from hermes_hook import sync_recent
-        print(json.dumps(sync_recent(hours=args.hours), indent=2))
+        from hermes_hook import get_sync_status, sync_recent, validate_hours
+        from db import acquire_sync_lock, enforce_db_permissions, init_db, redact_existing_secrets, resolve_db_path
+
+        try:
+            validate_hours(args.hours)
+        except ValueError as exc:
+            ap.error(str(exc))
+
+        if args.status:
+            st = get_sync_status(db_path=args.db)
+            if args.json:
+                print(json.dumps(st, indent=2, allow_nan=False))
+            else:
+                t = st["timer"]
+                dbi = st["db"]
+                ls = st["last_sync"] or {}
+                print(
+                    f"Chronicle Vault Sync Status | DB: {dbi['name']} ({dbi['mode']}, {dbi['size_mb']} MB) "
+                    f"| {st['totals']['conversations']} convs, {st['totals']['messages']} msgs, {st['totals']['watermarks']} watermarks"
+                )
+                print(
+                    f"  Timer: {t['unit']} -> {t['active_state']} ({t['unit_file_state']}) | Next: {t.get('next_trigger') or 'n/a'} | Peak Mem: {t.get('mem_peak_mb') or 'n/a'} MB"
+                )
+                print(
+                    f"  Last Sync: #{ls.get('id', '-')} [{ls.get('status', 'none')}] {ls.get('finished_at') or ls.get('started_at') or 'never'} — {ls.get('summary') or ''}"
+                )
+        elif args.redact_backfill:
+            with acquire_sync_lock(args.lock_file, timeout=30.0):
+                conn = init_db(db_path=args.db)
+                try:
+                    res = redact_existing_secrets(conn)
+                    enforce_db_permissions(resolve_db_path(args.db))
+                finally:
+                    conn.close()
+            print(json.dumps(res, indent=2, allow_nan=False))
+        else:
+            res = sync_recent(
+                hours=args.hours,
+                dry_run=args.dry_run,
+                db_path=args.db,
+                lock_file=args.lock_file,
+            )
+            print(json.dumps(res, indent=2, allow_nan=False))
     elif args.cmd == "mcp":
         from mcp_server import main as mcp_main
         mcp_main()

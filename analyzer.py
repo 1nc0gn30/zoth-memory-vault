@@ -257,293 +257,356 @@ def make_snippet(text: str, match_obj=None, max_len: int = 240) -> str:
     return clean[:max_len] + "…"
 
 
-def run_analysis() -> dict:
-    conn = init_db()
+def _score_conversation_messages(c, msgs):
+    """Score a single conversation's messages and return (metrics_dict, conv_tags, msg_flag_updates, hits)."""
+    cid = c["id"]
+    fam = c["family"]
+    channel = (c["channel"] or "").lower()
+    is_human_session = channel not in ("subagent", "oneshot")
+    title = c["title"] or ""
+    started_at = float(c["started_at"] or 0)
+    started_iso = c["started_iso"] or ""
+    hour = int(c["hour_of_day"]) if c["hour_of_day"] is not None else -1
 
-    # Preserve existing user triage statuses & notes
-    existing_status = {}
-    for r in conn.execute("SELECT id, status, user_note FROM patterns").fetchall():
-        existing_status[r["id"]] = (r["status"], r["user_note"])
+    corr_count = 0
+    fluff_count = 0
+    tool_errors = 0
+    stall_chains = 0
+    consec_tool_reads = 0
+    consec_tool_errors = 0
+    prev_assistant_claimed_done = None
+    conv_tags = set()
+    msg_flag_updates = []
+    hits = []
+    directive_hits = []
 
-    # Clear old evidence
-    conn.execute("DELETE FROM pattern_evidence")
+    for m in msgs:
+        mid = m["id"]
+        role = m["role"]
+        content = m["content"] or ""
+        ts = float(m["timestamp"] or started_at or 0)
+        ts_iso = m["timestamp_iso"] or started_iso
+        flags = []
 
-    # Accumulators
-    p_occ = Counter()
-    p_sessions = defaultdict(set)
-    p_family = defaultdict(lambda: Counter())
-    p_evidence = defaultdict(list)  # capped at 40 per pattern
-    directive_counts = Counter()
-    daily_projects = defaultdict(set)
-    hour_stats = defaultdict(lambda: {"sessions": 0, "friction_sum": 0.0, "corrections": 0})
+        if role == "user":
+            consec_tool_reads = 0
+            consec_tool_errors = 0
+            utext = clean_user_text(content)
+            if not utext or not is_human_session or RE_AUTO_PROMPT.search(utext):
+                continue
 
-    def add_hit(pid: str, conv_id: str, msg_id: int, family: str, role: str, phrase: str, snippet: str, ts: float, ts_iso: str, title: str):
-        p_occ[pid] += 1
-        p_sessions[pid].add(conv_id)
-        p_family[pid][family] += 1
-        if len(p_evidence[pid]) < 45:
-            p_evidence[pid].append((pid, conv_id, msg_id, family, role, phrase[:80], snippet[:320], ts, ts_iso, title[:120]))
+            mc = RE_CORRECTION.search(utext)
+            if mc:
+                corr_count += 1
+                flags.append("correction")
+                conv_tags.add("course-correction")
+                hits.append(("user_course_corrections", cid, mid, fam, role, mc.group(0), make_snippet(utext, mc), ts, ts_iso, title))
 
+                if prev_assistant_claimed_done is not None:
+                    am_id, am_phrase, am_snip, am_ts, am_iso = prev_assistant_claimed_done
+                    hits.append(("agent_premature_done", cid, am_id, fam, "assistant", am_phrase, am_snip, am_ts, am_iso, title))
+                    conv_tags.add("premature-done")
+            prev_assistant_claimed_done = None
+
+            for dlabel, dpat in RE_REPEATED_DIRECTIVES:
+                md = dpat.search(utext)
+                if md:
+                    directive_hits.append(dlabel)
+                    flags.append("standing-directive")
+                    hits.append(("user_repeated_directives", cid, mid, fam, role, dlabel, make_snippet(utext, md), ts, ts_iso, title))
+                    break
+
+            if len(utext) > 450 and (utext.count("\n") >= 3 or utext.count("?") >= 2 or len(re.findall(r"\band\s+also\b|\balso\b|\band\s+make\s+sure\b", utext, re.I)) >= 2):
+                flags.append("multi-ask")
+                conv_tags.add("multi-ask")
+                hits.append(("user_multi_ask_stacking", cid, mid, fam, role, f"{len(utext)} chars", make_snippet(utext), ts, ts_iso, title))
+
+        elif role == "assistant":
+            consec_tool_errors = 0
+
+            ms = RE_SYCOPHANCY.search(content)
+            if ms:
+                fluff_count += 1
+                flags.append("sycophancy")
+                hits.append(("rhetoric_sycophancy_openers", cid, mid, fam, role, ms.group(0), make_snippet(content, ms), ts, ts_iso, title))
+
+            mh = RE_HYPE_SLOP.search(content)
+            if mh and "banned hype" not in content.lower():
+                fluff_count += 1
+                flags.append("hype-slop")
+                hits.append(("rhetoric_hype_adjectives", cid, mid, fam, role, mh.group(0), make_snippet(content, mh), ts, ts_iso, title))
+
+            ma = RE_APOLOGY.search(content)
+            if ma:
+                fluff_count += 1
+                flags.append("apology")
+                conv_tags.add("apology")
+                hits.append(("agent_apology_loops", cid, mid, fam, role, ma.group(0), make_snippet(content, ma), ts, ts_iso, title))
+
+            mhd = RE_HEDGING.search(content)
+            if mhd:
+                fluff_count += 1
+                flags.append("hedging")
+                hits.append(("agent_hedging_uncertainty", cid, mid, fam, role, mhd.group(0), make_snippet(content, mhd), ts, ts_iso, title))
+
+            if len(content) > 3500 and not content.startswith("[Tool calls:"):
+                flags.append("wall-of-text")
+                hits.append(("agent_wall_of_text", cid, mid, fam, role, f"{len(content):,} chars", make_snippet(content), ts, ts_iso, title))
+
+            mpd = RE_PREMATURE_DONE.search(content)
+            if mpd and not content.startswith("[Tool calls:"):
+                prev_assistant_claimed_done = (mid, mpd.group(0), make_snippet(content, mpd), ts, ts_iso)
+
+            tcs = (m["tool_calls_summary"] or "").lower()
+            if tcs and any(k in tcs for k in ("read_file", "grep", "find", "list", "search", "terminal", "run_command")) and not any(k in tcs for k in ("edit", "write", "patch", "generate")):
+                consec_tool_reads += 1
+                if consec_tool_reads == 6:
+                    stall_chains += 1
+                    flags.append("stall-chain")
+                    conv_tags.add("stall-chain")
+                    hits.append(("agent_stalling_probe_chains", cid, mid, fam, role, f"6+ probe chain ({tcs[:40]})", make_snippet(content or f"Tool calls: {tcs}"), ts, ts_iso, title))
+            elif any(k in tcs for k in ("edit", "write", "patch", "generate")):
+                consec_tool_reads = 0
+
+        elif role == "tool":
+            if m["is_error"]:
+                tool_errors += 1
+                consec_tool_errors += 1
+                flags.append("tool-error")
+                if consec_tool_errors == 3:
+                    conv_tags.add("error-loop")
+                    hits.append(("agent_tool_error_loops", cid, mid, fam, role, f"3+ consecutive tool errors ({m['tool_name'] or 'tool'})", make_snippet(content), ts, ts_iso, title))
+            else:
+                consec_tool_errors = 0
+
+        if flags:
+            msg_flag_updates.append((json.dumps(flags), mid))
+
+    friction = min(
+        100.0,
+        round(
+            corr_count * 16.0
+            + stall_chains * 14.0
+            + min(tool_errors, 10) * 3.5
+            + min(fluff_count, 8) * 2.5,
+            1,
+        ),
+    )
+
+    if is_human_session and c["user_turns"] >= 1 and c["assistant_turns"] >= 2 and corr_count == 0 and stall_chains == 0 and tool_errors <= 1 and friction < 8.0:
+        conv_tags.add("high-leverage")
+        first_u = next((m for m in msgs if m["role"] == "user" and len(clean_user_text(m["content"] or "")) >= 25), None)
+        if first_u:
+            hits.append(("user_high_leverage_prompts", cid, first_u["id"], fam, "user", "Clean 0-friction run", make_snippet(clean_user_text(first_u["content"])), float(first_u["timestamp"] or started_at), first_u["timestamp_iso"] or started_iso, title))
+
+    if 0 <= hour <= 4 and (c["user_turns"] >= 2 or c["assistant_turns"] >= 4):
+        conv_tags.add("late-night")
+        hits.append(("sustainability_late_night_marathons", cid, msgs[0]["id"] if msgs else 0, fam, "system", f"Started at {hour:02d}:00 (friction {friction})", f"{title} — {c['user_turns']} user turns, {corr_count} corrections, {tool_errors} tool errors.", started_at, started_iso, title))
+
+    metrics = {
+        "tool_errors": tool_errors,
+        "correction_count": corr_count,
+        "fluff_count": fluff_count,
+        "stall_chains": stall_chains,
+        "friction_score": friction,
+    }
+    return metrics, sorted(conv_tags), msg_flag_updates, hits, directive_hits
+
+
+def analyze_conversations(conn, conv_ids: List[str]) -> dict:
+    """Targeted friction & flag analysis for a subset of changed conversations (fast incremental path)."""
+    if not conv_ids:
+        return {"analyzed": 0, "nonzero_friction": 0}
+    unique_ids = list(dict.fromkeys(conv_ids))
+    placeholders = ",".join("?" for _ in unique_ids)
     convs = conn.execute(
-        "SELECT id, family, channel, title, project, started_at, started_iso, hour_of_day, user_turns, assistant_turns, tool_turns FROM conversations ORDER BY started_at DESC"
+        f"""
+        SELECT id, family, channel, title, project, started_at, started_iso, hour_of_day,
+               user_turns, assistant_turns, tool_turns
+        FROM conversations
+        WHERE id IN ({placeholders})
+        """,
+        unique_ids,
     ).fetchall()
 
+    analyzed = 0
+    nonzero = 0
     for c in convs:
         cid = c["id"]
-        fam = c["family"]
-        channel = (c["channel"] or "").lower()
-        is_human_session = channel not in ("subagent", "oneshot")
-        title = c["title"] or ""
-        project = c["project"] or "general"
-        started_at = float(c["started_at"] or 0)
-        started_iso = c["started_iso"] or ""
-        hour = int(c["hour_of_day"]) if c["hour_of_day"] is not None else -1
-
-        if started_iso and project != "general":
-            day = started_iso[:10]
-            daily_projects[day].add(project)
-
         msgs = conn.execute(
             "SELECT id, seq, role, content, tool_name, tool_calls_summary, timestamp, timestamp_iso, is_error, char_len FROM messages WHERE conversation_id = ? ORDER BY seq ASC",
             (cid,),
         ).fetchall()
-
-        corr_count = 0
-        fluff_count = 0
-        tool_errors = 0
-        stall_chains = 0
-        consec_tool_reads = 0
-        consec_tool_errors = 0
-        prev_assistant_claimed_done = None
-        conv_tags = set()
-
-        msg_flag_updates = []
-
-        for m in msgs:
-            mid = m["id"]
-            role = m["role"]
-            content = m["content"] or ""
-            ts = float(m["timestamp"] or started_at or 0)
-            ts_iso = m["timestamp_iso"] or started_iso
-            flags = []
-
-            if role == "user":
-                consec_tool_reads = 0
-                consec_tool_errors = 0
-                utext = clean_user_text(content)
-                if not utext or not is_human_session or RE_AUTO_PROMPT.search(utext):
-                    continue
-
-                # 1. Course-correction check
-                mc = RE_CORRECTION.search(utext)
-                if mc:
-                    corr_count += 1
-                    flags.append("correction")
-                    conv_tags.add("course-correction")
-                    add_hit("user_course_corrections", cid, mid, fam, role, mc.group(0), make_snippet(utext, mc), ts, ts_iso, title)
-
-                    # 5. Premature done check!
-                    if prev_assistant_claimed_done is not None:
-                        am_id, am_phrase, am_snip, am_ts, am_iso = prev_assistant_claimed_done
-                        add_hit("agent_premature_done", cid, am_id, fam, "assistant", am_phrase, am_snip, am_ts, am_iso, title)
-                        conv_tags.add("premature-done")
-                prev_assistant_claimed_done = None
-
-                # 2. Repeated standing directives
-                for dlabel, dpat in RE_REPEATED_DIRECTIVES:
-                    md = dpat.search(utext)
-                    if md:
-                        directive_counts[dlabel] += 1
-                        flags.append("standing-directive")
-                        add_hit("user_repeated_directives", cid, mid, fam, role, dlabel, make_snippet(utext, md), ts, ts_iso, title)
-                        break
-
-                # 3. Multi-ask stacking (real human prompt length > 450 chars with multiple asks)
-                if len(utext) > 450 and (utext.count("\n") >= 3 or utext.count("?") >= 2 or len(re.findall(r"\band\s+also\b|\balso\b|\band\s+make\s+sure\b", utext, re.I)) >= 2):
-                    flags.append("multi-ask")
-                    conv_tags.add("multi-ask")
-                    add_hit("user_multi_ask_stacking", cid, mid, fam, role, f"{len(utext)} chars", make_snippet(utext), ts, ts_iso, title)
-
-            elif role == "assistant":
-                consec_tool_errors = 0
-
-                # Sycophancy openers
-                ms = RE_SYCOPHANCY.search(content)
-                if ms:
-                    fluff_count += 1
-                    flags.append("sycophancy")
-                    add_hit("rhetoric_sycophancy_openers", cid, mid, fam, role, ms.group(0), make_snippet(content, ms), ts, ts_iso, title)
-
-                # Hype adjectives (ignore meta-mentions of "banned hype words")
-                mh = RE_HYPE_SLOP.search(content)
-                if mh and "banned hype" not in content.lower():
-                    fluff_count += 1
-                    flags.append("hype-slop")
-                    add_hit("rhetoric_hype_adjectives", cid, mid, fam, role, mh.group(0), make_snippet(content, mh), ts, ts_iso, title)
-
-                # Apology loops
-                ma = RE_APOLOGY.search(content)
-                if ma:
-                    fluff_count += 1
-                    flags.append("apology")
-                    conv_tags.add("apology")
-                    add_hit("agent_apology_loops", cid, mid, fam, role, ma.group(0), make_snippet(content, ma), ts, ts_iso, title)
-
-                # Hedging
-                mhd = RE_HEDGING.search(content)
-                if mhd:
-                    fluff_count += 1
-                    flags.append("hedging")
-                    add_hit("agent_hedging_uncertainty", cid, mid, fam, role, mhd.group(0), make_snippet(content, mhd), ts, ts_iso, title)
-
-                # Wall of text
-                if len(content) > 3500 and not content.startswith("[Tool calls:"):
-                    flags.append("wall-of-text")
-                    add_hit("agent_wall_of_text", cid, mid, fam, role, f"{len(content):,} chars", make_snippet(content), ts, ts_iso, title)
-
-                # Track if assistant claimed done
-                mpd = RE_PREMATURE_DONE.search(content)
-                if mpd and not content.startswith("[Tool calls:"):
-                    prev_assistant_claimed_done = (mid, mpd.group(0), make_snippet(content, mpd), ts, ts_iso)
-
-                # Track stalling read/probe chains via tool_calls_summary (6+ consecutive read/probe turns)
-                tcs = (m["tool_calls_summary"] or "").lower()
-                if tcs and any(k in tcs for k in ("read_file", "grep", "find", "list", "search", "terminal", "run_command")) and not any(k in tcs for k in ("edit", "write", "patch", "generate")):
-                    consec_tool_reads += 1
-                    if consec_tool_reads == 6:
-                        stall_chains += 1
-                        flags.append("stall-chain")
-                        conv_tags.add("stall-chain")
-                        add_hit("agent_stalling_probe_chains", cid, mid, fam, role, f"6+ probe chain ({tcs[:40]})", make_snippet(content or f"Tool calls: {tcs}"), ts, ts_iso, title)
-                elif any(k in tcs for k in ("edit", "write", "patch", "generate")):
-                    consec_tool_reads = 0
-
-            elif role == "tool":
-                if m["is_error"]:
-                    tool_errors += 1
-                    consec_tool_errors += 1
-                    flags.append("tool-error")
-                    if consec_tool_errors == 3:
-                        conv_tags.add("error-loop")
-                        add_hit("agent_tool_error_loops", cid, mid, fam, role, f"3+ consecutive tool errors ({m['tool_name'] or 'tool'})", make_snippet(content), ts, ts_iso, title)
-                else:
-                    consec_tool_errors = 0
-
-            if flags:
-                msg_flag_updates.append((json.dumps(flags), mid))
-
-        # Compute conversation friction score (0..100)
-        friction = min(
-            100.0,
-            round(
-                corr_count * 16.0
-                + stall_chains * 14.0
-                + min(tool_errors, 10) * 3.5
-                + min(fluff_count, 8) * 2.5,
-                1,
-            ),
-        )
-
-        # High-leverage prompt win detection (human sessions only)
-        if is_human_session and c["user_turns"] >= 1 and c["assistant_turns"] >= 2 and corr_count == 0 and stall_chains == 0 and tool_errors <= 1 and friction < 8.0:
-            conv_tags.add("high-leverage")
-            first_u = next((m for m in msgs if m["role"] == "user" and len(clean_user_text(m["content"] or "")) >= 25), None)
-            if first_u:
-                add_hit("user_high_leverage_prompts", cid, first_u["id"], fam, "user", "Clean 0-friction run", make_snippet(clean_user_text(first_u["content"])), float(first_u["timestamp"] or started_at), first_u["timestamp_iso"] or started_iso, title)
-
-        # Late-night marathon check (00:00 - 04:59)
-        if 0 <= hour <= 4 and (c["user_turns"] >= 2 or c["assistant_turns"] >= 4):
-            conv_tags.add("late-night")
-            add_hit("sustainability_late_night_marathons", cid, msgs[0]["id"] if msgs else 0, fam, "system", f"Started at {hour:02d}:00 (friction {friction})", f"{title} — {c['user_turns']} user turns, {corr_count} corrections, {tool_errors} tool errors.", started_at, started_iso, title)
-
-        if 0 <= hour <= 23:
-            hour_stats[hour]["sessions"] += 1
-            hour_stats[hour]["friction_sum"] += friction
-            hour_stats[hour]["corrections"] += corr_count
-
+        metrics, tags, msg_flag_updates, _hits, _dirs = _score_conversation_messages(c, msgs)
         conn.execute(
             """
             UPDATE conversations
             SET tool_errors=?, correction_count=?, fluff_count=?, stall_chains=?, friction_score=?, tags_json=?
             WHERE id=?
             """,
-            (tool_errors, corr_count, fluff_count, stall_chains, friction, json.dumps(sorted(conv_tags)), cid),
+            (
+                metrics["tool_errors"],
+                metrics["correction_count"],
+                metrics["fluff_count"],
+                metrics["stall_chains"],
+                metrics["friction_score"],
+                json.dumps(tags),
+                cid,
+            ),
         )
         if msg_flag_updates:
             conn.executemany("UPDATE messages SET flags_json=? WHERE id=?", msg_flag_updates)
+        analyzed += 1
+        if metrics["friction_score"] > 0:
+            nonzero += 1
 
-    # Context switching days (4+ distinct projects in one day)
-    for day, projs in sorted(daily_projects.items(), reverse=True):
-        if len(projs) >= 4:
-            plist = ", ".join(sorted(projs)[:8])
-            p_occ["sustainability_context_switching"] += 1
-            p_sessions["sustainability_context_switching"].add(day)
-            p_family["sustainability_context_switching"]["both"] += 1
-            if len(p_evidence["sustainability_context_switching"]) < 30:
-                p_evidence["sustainability_context_switching"].append((
-                    "sustainability_context_switching", "", 0, "both", "system",
-                    f"{len(projs)} projects on {day}",
-                    f"Switched across {len(projs)} active projects in one day: {plist}",
-                    0.0, f"{day}T00:00:00", f"Daily Context Map — {day}"
-                ))
-
-    now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
-    total_patterns_active = 0
-
-    for item in PATTERN_CATALOG:
-        pid = item["id"]
-        occ = int(p_occ[pid])
-        sess_cnt = len(p_sessions[pid])
-        hc = int(p_family[pid]["hermes"])
-        ac = int(p_family[pid]["agy"])
-
-        # Impact score normalized 0..100
-        if item["polarity"] == "strength":
-            impact = min(100.0, round(25 + sess_cnt * 1.5, 1))
-        else:
-            impact = min(100.0, round(min(60, occ * 0.6) + min(40, sess_cnt * 1.4), 1)) if occ > 0 else 0.0
-
-        # Enrich repeated directives description with actual top counts
-        what_happens = item["what_happens"]
-        if pid == "user_repeated_directives" and directive_counts:
-            top_d = ", ".join(f"{k} ({v}×)" for k, v in directive_counts.most_common(5))
-            what_happens = f"Top repeated standing instructions detected across sessions: {top_d}."
-
-        status, user_note = existing_status.get(pid, ("new", ""))
-        conn.execute(
-            """
-            INSERT OR REPLACE INTO patterns (
-                id, category, polarity, title, subtitle, what_happens, why_it_matters,
-                suggested_shift, rule_template, occurrences, affected_sessions,
-                hermes_count, agy_count, impact_score, status, user_note, updated_at
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                pid, item["category"], item["polarity"], item["title"], item["subtitle"],
-                what_happens, item["why_it_matters"], item["suggested_shift"], item["rule_template"],
-                occ, sess_cnt, hc, ac, impact, status, user_note, now
-            ),
-        )
-        if p_evidence[pid]:
-            conn.executemany(
-                """
-                INSERT INTO pattern_evidence (
-                    pattern_id, conversation_id, message_id, family, role,
-                    matched_phrase, snippet, timestamp, timestamp_iso, conv_title
-                ) VALUES (?,?,?,?,?,?,?,?,?,?)
-                """,
-                p_evidence[pid],
-            )
-        if occ > 0:
-            total_patterns_active += 1
-
-    # Update latest sync_run with pattern count
-    conn.execute(
-        "UPDATE sync_runs SET patterns_found=? WHERE id=(SELECT MAX(id) FROM sync_runs)",
-        (total_patterns_active,),
-    )
     conn.commit()
-    conn.close()
+    return {"analyzed": analyzed, "nonzero_friction": nonzero}
+
+
+def run_analysis(db_path=None) -> dict:
+    conn = init_db(db_path=db_path)
+    try:
+        # Preserve existing user triage statuses & notes
+        existing_status = {}
+        for r in conn.execute("SELECT id, status, user_note FROM patterns").fetchall():
+            existing_status[r["id"]] = (r["status"], r["user_note"])
+
+        # Clear old evidence
+        conn.execute("DELETE FROM pattern_evidence")
+
+        p_occ = Counter()
+        p_sessions = defaultdict(set)
+        p_family = defaultdict(lambda: Counter())
+        p_evidence = defaultdict(list)
+        directive_counts = Counter()
+        daily_projects = defaultdict(set)
+        hour_stats = defaultdict(lambda: {"sessions": 0, "friction_sum": 0.0, "corrections": 0})
+
+        def add_hit(pid: str, conv_id: str, msg_id: int, family: str, role: str, phrase: str, snippet: str, ts: float, ts_iso: str, title: str):
+            p_occ[pid] += 1
+            p_sessions[pid].add(conv_id)
+            p_family[pid][family] += 1
+            if len(p_evidence[pid]) < 45:
+                p_evidence[pid].append((pid, conv_id, msg_id, family, role, phrase[:80], snippet[:320], ts, ts_iso, title[:120]))
+
+        convs = conn.execute(
+            "SELECT id, family, channel, title, project, started_at, started_iso, hour_of_day, user_turns, assistant_turns, tool_turns FROM conversations ORDER BY started_at DESC"
+        ).fetchall()
+
+        for c in convs:
+            cid = c["id"]
+            project = c["project"] or "general"
+            started_iso = c["started_iso"] or ""
+            hour = int(c["hour_of_day"]) if c["hour_of_day"] is not None else -1
+
+            if started_iso and project != "general":
+                daily_projects[started_iso[:10]].add(project)
+
+            msgs = conn.execute(
+                "SELECT id, seq, role, content, tool_name, tool_calls_summary, timestamp, timestamp_iso, is_error, char_len FROM messages WHERE conversation_id = ? ORDER BY seq ASC",
+                (cid,),
+            ).fetchall()
+
+            metrics, tags, msg_flag_updates, hits, dir_hits = _score_conversation_messages(c, msgs)
+            for h in hits:
+                add_hit(*h)
+            for dlabel in dir_hits:
+                directive_counts[dlabel] += 1
+
+            if 0 <= hour <= 23:
+                hour_stats[hour]["sessions"] += 1
+                hour_stats[hour]["friction_sum"] += metrics["friction_score"]
+                hour_stats[hour]["corrections"] += metrics["correction_count"]
+
+            conn.execute(
+                """
+                UPDATE conversations
+                SET tool_errors=?, correction_count=?, fluff_count=?, stall_chains=?, friction_score=?, tags_json=?
+                WHERE id=?
+                """,
+                (
+                    metrics["tool_errors"],
+                    metrics["correction_count"],
+                    metrics["fluff_count"],
+                    metrics["stall_chains"],
+                    metrics["friction_score"],
+                    json.dumps(tags),
+                    cid,
+                ),
+            )
+            if msg_flag_updates:
+                conn.executemany("UPDATE messages SET flags_json=? WHERE id=?", msg_flag_updates)
+
+        for day, projs in sorted(daily_projects.items(), reverse=True):
+            if len(projs) >= 4:
+                plist = ", ".join(sorted(projs)[:8])
+                p_occ["sustainability_context_switching"] += 1
+                p_sessions["sustainability_context_switching"].add(day)
+                p_family["sustainability_context_switching"]["both"] += 1
+                if len(p_evidence["sustainability_context_switching"]) < 30:
+                    p_evidence["sustainability_context_switching"].append((
+                        "sustainability_context_switching", "", 0, "both", "system",
+                        f"{len(projs)} projects on {day}",
+                        f"Switched across {len(projs)} active projects in one day: {plist}",
+                        0.0, f"{day}T00:00:00", f"Daily Context Map — {day}"
+                    ))
+
+        now = datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds")
+        total_patterns_active = 0
+
+        for item in PATTERN_CATALOG:
+            pid = item["id"]
+            occ = int(p_occ[pid])
+            sess_cnt = len(p_sessions[pid])
+            hc = int(p_family[pid]["hermes"])
+            ac = int(p_family[pid]["agy"])
+
+            if item["polarity"] == "strength":
+                impact = min(100.0, round(25 + sess_cnt * 1.5, 1))
+            else:
+                impact = min(100.0, round(min(60, occ * 0.6) + min(40, sess_cnt * 1.4), 1)) if occ > 0 else 0.0
+
+            what_happens = item["what_happens"]
+            if pid == "user_repeated_directives" and directive_counts:
+                top_d = ", ".join(f"{k} ({v}×)" for k, v in directive_counts.most_common(5))
+                what_happens = f"Top repeated standing instructions detected across sessions: {top_d}."
+
+            status, user_note = existing_status.get(pid, ("new", ""))
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO patterns (
+                    id, category, polarity, title, subtitle, what_happens, why_it_matters,
+                    suggested_shift, rule_template, occurrences, affected_sessions,
+                    hermes_count, agy_count, impact_score, status, user_note, updated_at
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                """,
+                (
+                    pid, item["category"], item["polarity"], item["title"], item["subtitle"],
+                    what_happens, item["why_it_matters"], item["suggested_shift"], item["rule_template"],
+                    occ, sess_cnt, hc, ac, impact, status, user_note, now
+                ),
+            )
+            if p_evidence[pid]:
+                conn.executemany(
+                    """
+                    INSERT INTO pattern_evidence (
+                        pattern_id, conversation_id, message_id, family, role,
+                        matched_phrase, snippet, timestamp, timestamp_iso, conv_title
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?)
+                    """,
+                    p_evidence[pid],
+                )
+            if occ > 0:
+                total_patterns_active += 1
+
+        conn.execute(
+            "UPDATE sync_runs SET patterns_found=? WHERE id=(SELECT MAX(id) FROM sync_runs)",
+            (total_patterns_active,),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
     return {
         "patterns_active": total_patterns_active,

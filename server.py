@@ -7,7 +7,9 @@ Default bind: 127.0.0.1:8161 (loopback-only for personal memory privacy).
 import json
 import mimetypes
 import os
+import re
 import threading
+import time
 import urllib.parse
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,8 +25,9 @@ from continuity import (
     recall_context,
     resolve_continuity_items,
 )
-from db import DB_PATH, get_conn, init_db, redact_secrets
+from db import DB_PATH, SyncLockError, acquire_sync_lock, get_conn, init_db, redact_secrets, resolve_db_path
 from digest import compute_digest, seed_recommended_rules
+from hermes_hook import read_systemd_timer_status
 from ingest import run_full_ingest
 from memory_sync import apply_target_safely, list_backups, preview_target_diff, rollback_backup
 from playbook import build_playbook, export_playbook_markdown
@@ -36,6 +39,19 @@ DEFAULT_PORT = int(os.environ.get("MEMORY_VAULT_PORT", "8161"))
 
 SYNC_LOCK = threading.Lock()
 SYNC_STATE = {"running": False, "last_result": None, "last_error": None}
+_TIMER_CACHE = {"ts": 0.0, "val": None}
+_RE_LOOPBACK_HOST = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.I)
+_RE_LOOPBACK_ORIGIN = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.I)
+
+
+def get_cached_timer_status(ttl_sec: float = 5.0) -> dict:
+    now = time.monotonic()
+    if _TIMER_CACHE["val"] is not None and (now - _TIMER_CACHE["ts"]) < ttl_sec:
+        return _TIMER_CACHE["val"]
+    val = read_systemd_timer_status(timeout=1.0)
+    _TIMER_CACHE["ts"] = now
+    _TIMER_CACHE["val"] = val
+    return val
 
 
 def row_to_dict(row):
@@ -89,7 +105,27 @@ class VaultHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept")
 
+    def _check_loopback_host(self) -> bool:
+        host = (self.headers.get("Host") or "").strip()
+        if not host:
+            return True
+        if not _RE_LOOPBACK_HOST.match(host):
+            self.send_json({"error": "Forbidden host header (loopback only)"}, 403)
+            return False
+        return True
+
+    def _check_loopback_origin(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return True
+        if not _RE_LOOPBACK_ORIGIN.match(origin):
+            self.send_json({"error": "Forbidden cross-origin request (loopback only)"}, 403)
+            return False
+        return True
+
     def do_OPTIONS(self):
+        if not self._check_loopback_host():
+            return
         self.send_response(204)
         self._send_loopback_cors()
         self.send_header("Content-Length", "0")
@@ -151,6 +187,8 @@ class VaultHandler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
+        if not self._check_loopback_host():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         qs = urllib.parse.parse_qs(parsed.query)
@@ -161,14 +199,16 @@ class VaultHandler(BaseHTTPRequestHandler):
 
         if path == "/health":
             conn = get_conn(readonly=True)
-            c_cnt = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
-            m_cnt = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
-            p_cnt = conn.execute("SELECT COUNT(*) FROM patterns WHERE occurrences > 0").fetchone()[0]
-            conn.close()
+            try:
+                c_cnt = conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+                m_cnt = conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+                p_cnt = conn.execute("SELECT COUNT(*) FROM patterns WHERE occurrences > 0").fetchone()[0]
+            finally:
+                conn.close()
             self.send_json({
                 "status": "ok",
                 "service": "chronicle-vault",
-                "db": str(DB_PATH),
+                "db": resolve_db_path().name,
                 "conversations": c_cnt,
                 "messages": m_cnt,
                 "active_patterns": p_cnt,
@@ -274,6 +314,7 @@ class VaultHandler(BaseHTTPRequestHandler):
                 "taxonomy": taxonomy,
                 "active_rules": rules_count,
                 "last_sync": last_sync,
+                "sync_timer": get_cached_timer_status(),
                 "sync_running": SYNC_STATE["running"],
             })
             return
@@ -458,10 +499,15 @@ class VaultHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/api/rules/seed-recommended":
-            conn = get_conn(readonly=False)
-            res = seed_recommended_rules(conn)
-            conn.close()
-            self.send_json(res)
+            body = json.dumps({"error": "Method not allowed. Use POST /api/rules/seed-recommended."}).encode("utf-8")
+            self.send_response(405)
+            self.send_header("Allow", "POST")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self._send_loopback_cors()
+            self.end_headers()
+            self.wfile.write(body)
             return
 
         if path == "/api/rules":
@@ -629,6 +675,8 @@ class VaultHandler(BaseHTTPRequestHandler):
         self.serve_static(path)
 
     def do_POST(self):
+        if not self._check_loopback_host() or not self._check_loopback_origin():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         body = self.read_json_body()
@@ -643,12 +691,15 @@ class VaultHandler(BaseHTTPRequestHandler):
                     SYNC_STATE["running"] = True
                     SYNC_STATE["last_error"] = None
                     try:
-                        ing = run_full_ingest()
-                        ana = run_analysis()
-                        cat = run_categorization()
-                        wl = run_watchlist_and_phrases()
-                        cont = mine_continuity_items()
-                        SYNC_STATE["last_result"] = {"ingest": ing, "analysis": ana, "taxonomy": cat, "watchlist": wl, "continuity": cont}
+                        with acquire_sync_lock(timeout=0.0):
+                            ing = run_full_ingest()
+                            ana = run_analysis()
+                            cat = run_categorization()
+                            wl = run_watchlist_and_phrases()
+                            cont = mine_continuity_items()
+                            SYNC_STATE["last_result"] = {"ingest": ing, "analysis": ana, "taxonomy": cat, "watchlist": wl, "continuity": cont}
+                    except SyncLockError as e:
+                        SYNC_STATE["last_error"] = str(e)
                     except Exception as e:
                         SYNC_STATE["last_error"] = str(e)
                     finally:
@@ -695,8 +746,10 @@ class VaultHandler(BaseHTTPRequestHandler):
 
         if path == "/api/rules/seed-recommended":
             conn = get_conn(readonly=False)
-            res = seed_recommended_rules(conn)
-            conn.close()
+            try:
+                res = seed_recommended_rules(conn)
+            finally:
+                conn.close()
             self.send_json(res)
             return
 
@@ -878,6 +931,8 @@ class VaultHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, 404)
 
     def do_PATCH(self):
+        if not self._check_loopback_host() or not self._check_loopback_origin():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         body = self.read_json_body()
@@ -947,6 +1002,8 @@ class VaultHandler(BaseHTTPRequestHandler):
         self.send_json({"error": "Not found"}, 404)
 
     def do_DELETE(self):
+        if not self._check_loopback_host() or not self._check_loopback_origin():
+            return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
 

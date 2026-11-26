@@ -148,6 +148,39 @@ async function loadOverview() {
       )
       .join("");
 
+    // Incremental Sync Timer & Last Sync telemetry
+    const ls = data.last_sync || null;
+    const st = data.sync_timer || {};
+    const timerActive = Boolean(st.active);
+    const syncTitleEl = document.getElementById("ov-sync-title");
+    const syncBadgesEl = document.getElementById("ov-sync-badges");
+    const syncMetaEl = document.getElementById("ov-sync-meta");
+    if (syncTitleEl && syncBadgesEl && syncMetaEl) {
+      syncTitleEl.textContent = timerActive
+        ? `Watermarked 30m Incremental Sync (${st.unit || "chronicle-vault-sync.timer"})`
+        : "Incremental Sync Timer Status";
+      const badgeCls = timerActive ? "tag-strength" : "tag-watch";
+      const badgeTxt = timerActive ? `ACTIVE · ${esc(st.cadence || "30m")}` : esc((st.active_state || "OFFLINE").toUpperCase());
+      const exitCode = st.exit_status != null ? `${st.exit_status}/${String(st.result || "ok").toUpperCase()}` : (ls?.status ? String(ls.status).toUpperCase() : "—");
+      syncBadgesEl.innerHTML = `
+        <span class="tag ${badgeCls}">${badgeTxt}</span>
+        <span class="tag tag-watch">EXIT ${esc(exitCode)}</span>
+        ${st.mem_peak_mb != null ? `<span class="tag">PEAK ${esc(st.mem_peak_mb)} MB</span>` : ""}
+      `;
+      const lastWhen = ls ? fmtDate(ls.finished_at || ls.started_at) : "Never";
+      const lastCounts = ls
+        ? `${fmtNum(ls.conversations_ingested)} convs · ${fmtNum(ls.messages_ingested)} msgs`
+        : "No runs recorded";
+      const nextTrig = st.next_trigger ? String(st.next_trigger) : "—";
+      const summaryTxt = ls?.summary ? String(ls.summary) : "Run zoth-memory-vault sync-recent --status to inspect timer details.";
+      syncMetaEl.innerHTML = `
+        <div class="sync-meta-item"><span class="sync-meta-label">LAST SYNC</span><strong>${esc(lastWhen)}</strong></div>
+        <div class="sync-meta-item"><span class="sync-meta-label">CHANGED INGEST</span><strong>${esc(lastCounts)}</strong></div>
+        <div class="sync-meta-item"><span class="sync-meta-label">NEXT TRIGGER</span><strong>${esc(nextTrig)}</strong></div>
+        <div class="sync-meta-item sync-meta-wide"><span class="sync-meta-label">LAST RUN SUMMARY</span><span>${esc(summaryTxt)}</span></div>
+      `;
+    }
+
     // Hermes vs AGY comparison
     const famHtml = (data.by_family || [])
       .map((f) => {
