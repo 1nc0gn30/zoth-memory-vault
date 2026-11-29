@@ -44,6 +44,22 @@ _RE_LOOPBACK_HOST = re.compile(r"^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})
 _RE_LOOPBACK_ORIGIN = re.compile(r"^https?://(?:127\.0\.0\.1|localhost|\[::1\])(?::\d{1,5})?$", re.I)
 
 
+class _BadBody(Exception):
+    """Raised by read_json_body with an HTTP status the handler must send."""
+
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def _to_int(value, default: int) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
 def get_cached_timer_status(ttl_sec: float = 5.0) -> dict:
     now = time.monotonic()
     if _TIMER_CACHE["val"] is not None and (now - _TIMER_CACHE["ts"]) < ttl_sec:
@@ -154,14 +170,39 @@ class VaultHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def read_json_body(self):
-        length = int(self.headers.get("Content-Length", "0") or 0)
+        # Malformed length -> 400 (never a 500 traceback); oversize ->
+        # bounded-drain-then-413; non-object JSON -> 400 (callers use .get).
+        try:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+        except (ValueError, TypeError):
+            raise _BadBody(400, "Invalid Content-Length")
         if length <= 0:
             return {}
-        raw = self.rfile.read(min(length, 2_000_000))
+        if length > 2_000_000:
+            # Bounded drain so a keep-alive connection stays framed; the
+            # caller sends the 413 and the connection is then closed.
+            remaining = min(length, 2_000_000)
+            try:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(65536, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+            except OSError:
+                pass
+            self.close_connection = True
+            raise _BadBody(413, "Request body too large")
         try:
-            return json.loads(raw.decode("utf-8"))
+            raw = self.rfile.read(length)
+        except OSError:
+            raise _BadBody(400, "Unreadable request body")
+        try:
+            data = json.loads(raw.decode("utf-8"))
         except Exception:
-            return {}
+            raise _BadBody(400, "Invalid JSON")
+        if not isinstance(data, dict):
+            raise _BadBody(400, "JSON payload must be an object")
+        return data
 
     def serve_static(self, req_path: str):
         clean = req_path.split("?", 1)[0].lstrip("/")
@@ -679,7 +720,11 @@ class VaultHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        body = self.read_json_body()
+        try:
+            body = self.read_json_body()
+        except _BadBody as e:
+            self.send_json({"error": e.message}, e.status)
+            return
 
         if path == "/api/sync":
             if SYNC_STATE["running"]:
@@ -910,7 +955,7 @@ class VaultHandler(BaseHTTPRequestHandler):
             ).strip()
             status = str(body.get("status") or "resolved").strip().lower()
             item_type = str(body.get("item_type") or body.get("type") or "all").strip().lower()
-            limit = int(body.get("limit") or 20)
+            limit = _to_int(body.get("limit"), 20)
             conn = get_conn(readonly=False)
             res = resolve_continuity_items(conn, target, status=status, item_type=item_type, limit=limit)
             conn.close()
@@ -935,7 +980,11 @@ class VaultHandler(BaseHTTPRequestHandler):
             return
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
-        body = self.read_json_body()
+        try:
+            body = self.read_json_body()
+        except _BadBody as e:
+            self.send_json({"error": e.message}, e.status)
+            return
 
         if path.startswith("/api/patterns/"):
             pid = urllib.parse.unquote(path[len("/api/patterns/"):]).strip("/")
@@ -988,7 +1037,7 @@ class VaultHandler(BaseHTTPRequestHandler):
                     body.get("target_file", cur_row["target_file"]),
                     body.get("remove_phrase", cur_row["remove_phrase"]),
                     body.get("replace_with", cur_row["replace_with"]),
-                    int(body.get("enabled", cur_row["enabled"])),
+                    _to_int(body.get("enabled", cur_row["enabled"]), cur_row["enabled"]),
                     now,
                     rid,
                 ),
