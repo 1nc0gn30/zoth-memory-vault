@@ -81,6 +81,46 @@ function applyRedactUI() {
   lbl.textContent = state.redact ? "Secrets Redacted" : "Raw View";
 }
 
+const ARCHIVE_VIEWS = ["overview", "continuity", "patterns", "watchlist", "conversations", "rules", "sources", "playbook"];
+let __viewLinkConsumed = false;
+
+function applyViewFromURL() {
+  if (__viewLinkConsumed) return null;
+  __viewLinkConsumed = true;
+  let params;
+  try {
+    params = new URLSearchParams(window.location.search);
+  } catch (e) { return null; }
+  const v = params.get("view");
+  if (v && ARCHIVE_VIEWS.includes(v) && v !== state.view) {
+    switchView(v);
+    return v;
+  }
+  return null;
+}
+
+function copyViewLink() {
+  const q = new URLSearchParams();
+  q.set("view", ARCHIVE_VIEWS.includes(state.view) ? state.view : "overview");
+  const url = window.location.origin + window.location.pathname + "?" + q.toString();
+  const done = () => toast("Archive view link copied — view replays on open");
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(done).catch(() => toast("Copy failed — clipboard permission denied"));
+  } else {
+    const ta = document.createElement("textarea");
+    ta.value = url;
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand("copy");
+      done();
+    } catch (e) {
+      toast("Copy failed — clipboard unavailable");
+    }
+    ta.remove();
+  }
+}
+
 function switchView(view) {
   state.view = view;
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
@@ -1396,6 +1436,8 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("btn-sync").addEventListener("click", triggerSync);
   document.getElementById("btn-sync-sources").addEventListener("click", triggerSync);
+  document.getElementById("btn-share-view").addEventListener("click", copyViewLink);
+  var __bootView = applyViewFromURL();
 
   // Pattern filter chips
   document.getElementById("pat-cat-chips").addEventListener("click", (e) => {
@@ -1540,5 +1582,5 @@ document.addEventListener("DOMContentLoaded", () => {
     previewMemoryDiff();
   });
 
-  loadOverview();
+  if (!__bootView || __bootView === "overview") loadOverview();
 });

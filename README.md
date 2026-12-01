@@ -13,6 +13,7 @@ Self-contained local memory workstation consolidating **Hermes Agent** and **AGY
 - **Safe Hermes Memory Sync**: Preview unified diffs before applying promoted rules into `~/.hermes/memories/MEMORY.md`, `USER.md`, or `~/.hermes/SOUL.md` inside clearly fenced `CHRONICLE-VAULT-RULES` blocks with automatic timestamped backups and one-click rollback.
 - **Unified FTS5 Conversation Archive**: Sub-50ms full-text search across 200,000+ messages with inline pattern flags, **ingest-time secret redaction** (masking API keys, GitHub/Slack tokens, Bearer headers, and private keys before SQLite & FTS5 storage while preserving `has_secrets=1` telemetry), `0600` SQLite file permissions (`0700` data dir), and personal reflection notes.
 - **Rules & Hygiene Workbench**: Promote any pattern into a standing rule targeting `MEMORY.md`, `USER.md`, `SOUL.md`, or `AGY_RULES`, add custom "Remove X → Shift to Y" entries, and export clean `WORKFLOW_RULES.md`.
+- **Shareable Archive View Links**: the `Share View` control copies a `?view=<panel>` URL that replays the exact workbench view on open (allowlist-validated, one-shot apply, skips the redundant boot load).
 
 ## How It Works
 - **Storage**: `~/NullAITech/zoth-memory-vault/data/memory_vault.db` (SQLite WAL + FTS5).
