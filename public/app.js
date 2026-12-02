@@ -121,6 +121,15 @@ function copyViewLink() {
   }
 }
 
+/* Digit hotkeys 1-8 jump straight to an archive view (ignored while typing). */
+function handleViewHotkey(e) {
+  if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return;
+  const n = e.key >= "1" && e.key <= String(ARCHIVE_VIEWS.length) ? Number(e.key) : 0;
+  if (n >= 1) switchView(ARCHIVE_VIEWS[n - 1]);
+}
+
 function switchView(view) {
   state.view = view;
   document.querySelectorAll(".view").forEach((v) => v.classList.remove("active"));
@@ -1416,7 +1425,10 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.querySelectorAll(".nav-item").forEach((b) => {
     b.addEventListener("click", () => switchView(b.dataset.view));
+    const n = ARCHIVE_VIEWS.indexOf(b.dataset.view) + 1;
+    if (n > 0) b.setAttribute("title", `Keyboard shortcut: press ${n}`);
   });
+  document.addEventListener("keydown", handleViewHotkey);
   document.querySelectorAll("[data-jump]").forEach((b) => {
     b.addEventListener("click", () => switchView(b.dataset.jump));
   });
