@@ -1,116 +1,122 @@
-# Chronicle Vault (`zoth-memory-vault`)
+<div align="center">
 
-Self-contained local memory workstation consolidating **Hermes Agent** and **AGY (Antigravity)** conversation histories to surface recurring user patterns, AI agent friction, rhetorical hygiene opportunities, and sustainable workflow rules.
+<h1>Chronicle Vault</h1>
 
-## What It Does
-- **Read-Only Consolidation**: Safely ingests Hermes (`~/.hermes/state.db`, all `~/.hermes/profiles/*/state.db`, `~/.hermes/webchat/history.jsonl`, `USER.md`, `MEMORY.md`, `SOUL.md`) and AGY (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`, `conversation_summaries.db`, `history.jsonl`) into an isolated SQLite FTS5 database (`data/memory_vault.db`). Source files are never mutated.
-- **Respectful Pattern Radar**: Mines concrete, evidence-backed patterns across 4 domains:
-  1. **Your Patterns** — course-corrections, repeated standing directives, multi-ask prompt stacking, and high-leverage zero-friction wins.
-  2. **AI Agent Friction** — premature "Done" claims, stalling probe chains (6+ consecutive read/probe turns), tool error loops, apology loops, hedging, and wall-of-text bloat.
-  3. **Rhetorical Hygiene** — sycophancy openers and marketing/AI-slop adjectives to strip.
-  4. **Sustainability** — 24-hour session cadence vs. friction windows (highlighting 00:00–04:59 late-night marathons) and multi-project context switching.
-- **Custom Watchlist & Blindspot Phrase Miner**: Define custom phrase or regex detectors across User, AI Agent, or Both roles (live-scanned across 200,000+ messages), plus automatic n-gram mining of your recurring phrases, agent openers, and agent closers.
-- **Safe Hermes Memory Sync**: Preview unified diffs before applying promoted rules into `~/.hermes/memories/MEMORY.md`, `USER.md`, or `~/.hermes/SOUL.md` inside clearly fenced `CHRONICLE-VAULT-RULES` blocks with automatic timestamped backups and one-click rollback.
-- **Unified FTS5 Conversation Archive**: Sub-50ms full-text search across 200,000+ messages with inline pattern flags, **ingest-time secret redaction** (masking API keys, GitHub/Slack tokens, Bearer headers, and private keys before SQLite & FTS5 storage while preserving `has_secrets=1` telemetry), `0600` SQLite file permissions (`0700` data dir), and personal reflection notes.
-- **Rules & Hygiene Workbench**: Promote any pattern into a standing rule targeting `MEMORY.md`, `USER.md`, `SOUL.md`, or `AGY_RULES`, add custom "Remove X → Shift to Y" entries, and export clean `WORKFLOW_RULES.md`.
-- **Shareable Archive View Links**: the `Share View` control copies a `?view=<panel>` URL that replays the exact workbench view on open (allowlist-validated, one-shot apply, skips the redundant boot load).
+<p>Local SQLite FTS5 memory workstation consolidating Hermes Agent and AGY (Antigravity) histories for pattern radar, continuity recall, and safe rule sync.</p>
 
-## How It Works
-- **Storage**: `~/NullAITech/zoth-memory-vault/data/memory_vault.db` (SQLite WAL + FTS5).
-- **Server**: Zero-dependency Python 3 `ThreadingHTTPServer` bound strictly to `127.0.0.1:8161` (`http://127.0.0.1:8161`, loopback-only for local privacy).
-- **Systemd Daemon & Timer**: Managed via `chronicle-vault.service` (`:8161`) and the 30-minute incremental sync timer `chronicle-vault-sync.timer` → `chronicle-vault-sync.service`.
+<p>
+  <img alt="Zero-Dependency Python 3" src="https://img.shields.io/badge/Python_3-Zero_Deps-3776AB?style=flat-square" />
+  <img alt="Loopback Server Port 8161" src="https://img.shields.io/badge/Bind-127.0.0.1%3A8161-1F2937?style=flat-square" />
+  <img alt="MCP JSON-RPC 2.0" src="https://img.shields.io/badge/MCP-5_Read--Only_Tools-0F766E?style=flat-square" />
+  <img alt="MIT License" src="https://img.shields.io/badge/License-MIT-B45309?style=flat-square" />
+</p>
 
-## Incremental Sync Timer (`chronicle-vault-sync.timer`)
-Packaged identically in `~/.config/systemd/user/` and ZothOS chroot (`etc/systemd/user/`, enabled via `timers.target.wants/chronicle-vault-sync.timer`).
+</div>
 
-- **Schedule**: Fires `5min` after boot and every `30min` (`Persistent=true`, `RandomizedDelaySec=2min`, `AccuracySec=30s`).
-- **Hardening & Bounds**: Runs `/usr/local/bin/zoth-memory-vault sync-recent --hours 24 --lock-file %t/chronicle-vault-sync.lock --json` with `NoNewPrivileges=yes`, `PrivateTmp=yes`, `UMask=0077`, `TimeoutStartSec=120`, `MemoryMax=512M`, `CPUQuota=100%`, `Nice=15`, `IOSchedulingClass=idle`, `KillMode=control-group`, and `SyslogIdentifier=chronicle-vault-sync`.
-- **Watermarked Multi-Source Coverage**: Covers `~/.hermes/state.db`, all `~/.hermes/profiles/*/state.db`, `~/.hermes/webchat/history.jsonl`, `~/.gemini/antigravity-cli/brain/*/…/transcript.jsonl`, `~/.gemini/antigravity-cli/history.jsonl`, and `memory_snapshots` (`USER.md`, `MEMORY.md`, `SOUL.md`, `GEMINI.md`). Unchanged sessions/files are skipped via `sync_watermarks` (`0` row-ID churn, incremental FTS5 updates, and targeted friction/categorization/continuity updates).
-- **Cross-Process Lock & Privacy**: Uses non-blocking `fcntl.flock` shared across `chronicle-vault-sync.service`, `zoth-memory-vault sync`, and `:8161 POST /api/sync`. Enforces `0700` on `data/`, `0600` on `data/memory_vault.db` (`-wal`/`-shm`), ingest-time secret redaction, symlink rejection, and 32 MiB/file caps.
+| Bind & Privacy | Storage Engine | Interfaces | Verification |
+| :--- | :--- | :--- | :--- |
+| `127.0.0.1:8161` loopback-only (`Host` & `Origin` enforced) | SQLite WAL + FTS5 (`0700` dir, `0600` DB, ingest-time secret redaction) | 17 CLI commands · REST API · 5 stdio MCP tools | `pytest tests/` · `python3 test_vault.py` |
+
+## 30-Second Quickstart
 
 ```bash
-# Inspect timer schedule, last run result, CPU, and peak memory
-systemctl --user status chronicle-vault-sync.timer chronicle-vault-sync.service
-systemctl --user list-timers chronicle-vault-sync.timer
+git clone https://github.com/1nc0gn30/zoth-memory-vault.git
+cd zoth-memory-vault
 
-# Enable/start the timer or trigger a manual incremental sync immediately
-systemctl --user enable --now chronicle-vault-sync.timer
-systemctl --user start chronicle-vault-sync.service
+# 1. Read-only ingest from Hermes + AGY, pattern mining, taxonomy, watchlist & continuity
+python3 cli.py sync
 
-# Stream structured JSON sync logs (SyslogIdentifier=chronicle-vault-sync)
-journalctl --user -u chronicle-vault-sync.service -n 50 --no-pager
+# 2. Start the loopback workstation on http://127.0.0.1:8161 (override via MEMORY_VAULT_PORT)
+python3 cli.py serve --port 8161 --host 127.0.0.1
 
-# Zero-write dry-run preview & health/watermark status check
-zoth-memory-vault sync-recent --dry-run --json
-zoth-memory-vault sync-recent --status --json
-
-# Idempotent one-time backfill to redact any legacy unredacted secret rows
-zoth-memory-vault sync-recent --redact-backfill
+# 3. Optional: preview a 24h watermarked incremental sync or launch the stdio MCP server
+python3 cli.py sync-recent --hours 24 --dry-run --json
+python3 cli.py mcp
 ```
-- **Zoth Studio v2 Integration**: Embedded as a live workstation route at `http://127.0.0.1:3000/tools/zoth-memory-vault` backed by the `:8161` API.
-- **MCP Server**: Zero-dependency stdio JSON-RPC 2.0 server (`zoth-memory-vault mcp` / `mcp_server.py`) exposing 5 memory, recall, and continuity tools to Hermes and AGY.
-- **Frontend**: Editorial Ledger workstation with Obsidian Dark & Editorial Ivory Light modes, 24-hour cadence Canvas chart, split-pane Pattern Radar, Continuity Radar, Playbook, Model Matrix, and full thread reader.
 
-## ZothOS CLI & MCP Commands
-```bash
-# Start the local web workstation on loopback :8161 (or manage via systemd --user)
-zoth-memory-vault serve --port 8161 --host 127.0.0.1
-systemctl --user status chronicle-vault.service
+> On ZothOS, `zoth-memory-vault` invokes `cli.py`, `chronicle-vault.service` serves `:8161`, and `chronicle-vault-sync.timer` runs incremental syncs every 30 minutes under a shared `fcntl.flock` lock.
 
-# Full read-only ingest from Hermes + AGY, pattern mining, taxonomy, watchlist, and continuity
-zoth-memory-vault sync
+## Architecture
 
-# Fast incremental sync of sessions modified in the last N hours (default: 24)
-zoth-memory-vault sync-recent [--hours 24]
-
-# Re-run pattern mining, taxonomy, watchlist, and continuity without re-ingesting
-zoth-memory-vault analyze
-
-# Run zero-dependency JSON-RPC 2.0 MCP server over stdio
-zoth-memory-vault mcp
-
-# Print consolidated vault statistics and per-source counts
-zoth-memory-vault stats [--json]
-
-# List detected workflow, agent friction, rhetorical, and sustainability patterns
-zoth-memory-vault patterns [--category all|user|agent|rhetoric|sustainability] [--json]
-
-# Full-text FTS5 search across consolidated Hermes + AGY conversations
-zoth-memory-vault search "still broken" [--source all|hermes|agy] [--limit 20] [--json]
-
-# Auto-connect a topic or prompt to past memories, breakage risks, and parked ideas
-zoth-memory-vault recall "zoth-studio" [--project <name>] [--json]
-
-# Detect active Hermes & AGY sessions and emit live continuity briefs
-zoth-memory-vault live [--json]
-
-# Lint a draft prompt against history, breakage risks, and clarity rules
-zoth-memory-vault preflight "draft prompt text" [--json]
-
-# Mark continuity item(s) as resolved, dismissed, promoted, or open
-zoth-memory-vault resolve <id|conversation_id|query> [--status resolved|dismissed|promoted|open] [--type all|unfinished|innovation] [--limit 20] [--json]
-
-# Print weekly workflow coaching digest as Markdown
-zoth-memory-vault digest
-
-# Print Golden Prompt Playbook & Post-Mortems
-zoth-memory-vault playbook [--json]
-
-# Show Model & Profile Performance Matrix across domains
-zoth-memory-vault models [--json]
-
-# Show conversation domain and outcome breakdown
-zoth-memory-vault categories [--json]
-
-# Export curated standing rules as Markdown
-zoth-memory-vault export-rules > WORKFLOW_RULES.md
+```mermaid
+flowchart LR
+  S1["Hermes state.db, profiles & webchat"] --> ING["Read-Only Ingest (ingest.py / hermes_hook.py)"]
+  S2["AGY transcripts, history & summaries"] --> ING
+  ING -->|"Secret redaction + flock"| DB[("data/memory_vault.db (SQLite WAL + FTS5)")]
+  DB --> ENG["Analysis Engines (analyzer · categorizer · continuity · watchlist · playbook · analytics)"]
+  ENG --> WEB["HTTP Server & UI (server.py :8161 + public/)"]
+  ENG --> CLI["CLI (cli.py · 17 subcommands)"]
+  ENG --> MCP["Stdio MCP (mcp_server.py · 5 tools)"]
+  ENG --> SYNC["Fenced Rule Sync (memory_sync.py · diff + backups + rollback)"]
 ```
+
+## CLI, HTTP API & MCP Reference
+
+### CLI (`python3 cli.py <cmd>` / `zoth-memory-vault <cmd>`)
+
+| Command | Purpose |
+| :--- | :--- |
+| `serve [--host 127.0.0.1] [--port 8161]` | Start the loopback HTTP API and Editorial Ledger UI (`?view=` deep links, hotkeys `1`–`8`) |
+| `sync` / `sync-recent [--hours 24] [--dry-run] [--status] [--redact-backfill]` | Full read-only ingest or watermarked incremental sync with `fcntl.flock` & secret backfill |
+| `analyze` / `stats [--json]` / `categories [--json]` | Re-run mining engines, print vault totals, or inspect domain/intent/outcome breakdown |
+| `patterns [--category all\|user\|agent\|rhetoric\|sustainability]` | List evidence-backed workflow, agent friction, rhetoric, and sustainability patterns |
+| `search <query> [--source all\|hermes\|agy] [--limit 20]` | FTS5 full-text search across consolidated Hermes and AGY threads |
+| `recall <query> [--project <slug>]` / `live` / `preflight <draft>` | Connect topics to past threads, inspect active sessions, or lint a prompt before sending |
+| `resolve <target> [--status resolved\|dismissed\|promoted\|open]` | Update continuity item status (unfinished work loops and parked innovation ideas) |
+| `digest` / `playbook` / `models` / `export-rules` / `mcp` | Output weekly digest, golden prompt playbook, model matrix, Markdown rules, or run stdio MCP |
+
+### HTTP API (`http://127.0.0.1:8161`) & Stdio MCP (`mcp_server.py`)
+
+| Surface | Endpoints / Tools |
+| :--- | :--- |
+| **Health & Telemetry** | `GET /health`, `GET /api/overview`, `GET /api/sources`, `GET /api/digest`, `GET /api/playbook`, `GET /api/analytics/models` |
+| **Archive & Patterns** | `GET /api/conversations`, `GET /api/conversations/<id>`, `POST /api/conversations/<id>/annotations`, `GET/PATCH /api/patterns/<id>`, `POST /api/patterns/<id>/promote` |
+| **Watchlist & Rules** | `GET/POST /api/detectors`, `DELETE /api/detectors/<id>`, `GET /api/phrases`, `GET/POST /api/rules`, `PATCH/DELETE /api/rules/<id>`, `GET /api/export/rules` |
+| **Continuity & Sync** | `GET /api/continuity/overview`, `GET/POST /api/continuity/recall`, `GET /api/continuity/live`, `POST /api/continuity/preflight`, `POST /api/continuity/resolve`, `POST /api/sync` |
+| **Safe Memory Sync** | `GET /api/memory-sync/preview`, `GET /api/memory-sync/backups`, `POST /api/memory-sync/apply`, `POST /api/memory-sync/rollback` (fenced `CHRONICLE-VAULT-RULES` blocks) |
+| **MCP Tools (JSON-RPC 2.0)** | `chronicle_recall`, `chronicle_preflight`, `chronicle_search`, `chronicle_patterns`, `chronicle_unfinished` |
 
 ## Verification
+
 ```bash
-# End-to-end API, CLI, persistence, and MCP stdio verification (16 checks)
+# Unit suite (incremental sync, server hardening, archive view links & hotkeys)
+python3 -m pytest -q tests/
+
+# End-to-end verification against a live 127.0.0.1:8161 instance (API, CLI & stdio MCP)
 python3 test_vault.py
 ```
 
-## License & Support
-100% free and open-access. Engineered by Neal Frazier Tech ([@1nc0gn30](https://github.com/1nc0gn30)) · [NullAI Platform](https://nullai.tech).
+<details>
+<summary><strong>Repository Structure</strong></summary>
+
+```text
+zoth-memory-vault/
+├── server.py               # Loopback HTTP API & static file server (127.0.0.1:8161)
+├── cli.py                  # 17-command CLI entrypoint (zoth-memory-vault)
+├── mcp_server.py           # Zero-dependency stdio JSON-RPC 2.0 MCP server (5 tools)
+├── db.py                   # SQLite WAL + FTS5 schema, flock lock, secret redaction, 0600 perms
+├── ingest.py               # Read-only full ingest from Hermes + AGY sources
+├── hermes_hook.py          # Watermarked incremental sync-recent & systemd timer status reader
+├── analyzer.py             # 4-domain pattern radar (user, agent friction, rhetoric, sustainability)
+├── categorizer.py          # Conversation domain, intent, and outcome classifier
+├── continuity.py           # Recall brief builder, live session detector, prompt preflight linter
+├── watchlist.py            # Custom regex/phrase detectors & n-gram phrase miner
+├── memory_sync.py          # Fenced CHRONICLE-VAULT-RULES diff preview, apply & rollback
+├── digest.py               # Weekly workflow coaching digest & recommended rules seeder
+├── playbook.py             # Golden prompt playbook & post-mortem generator
+├── analytics.py            # Model & profile performance matrix across domains
+├── public/                 # Static workstation UI (index.html, app.js, styles.css, robots.txt, sitemap.xml)
+├── tests/                  # Pytest suite (hermes_hook, server_hardening, view_hotkeys, view_links)
+├── test_vault.py           # End-to-end live API, CLI & MCP verification script
+├── qa_audit.mjs            # Headless UI QA audit script (results in QA_REPORT.md)
+├── prompts/                # motion_graphics_showreel.md
+└── netlify.toml            # Static publish headers & SPA fallback config
+```
+
+</details>
+
+## License & Attribution
+
+Released under the **MIT License** · 100% free and open-access.
+Engineered by **Neal Frazier Tech** ([@1nc0gn30](https://github.com/1nc0gn30)) · [NullAI Platform](https://nullai.tech) · [GitHub](https://github.com/1nc0gn30/zoth-memory-vault)
+Support: [Buy Us a Coffee](https://buy.stripe.com/3cIfZg27PdKo2D64Ocfw40X) · Solana: `GG2eQbVh8ut1BK6j1A2tz7pSySdLpD38BgyEhGcxdXoK`
